@@ -11,6 +11,7 @@ class Element {
   children: Element[] = []
   parentElement: Element | null = null
   listeners = new Map<string, Listener[]>()
+  private capturedPointers = new Set<number>()
   value = ''
   private text = ''
   constructor(readonly tagName: string, readonly attributes: Record<string, string> = {}) {}
@@ -39,7 +40,7 @@ class Element {
       const node = new Element(tag[1]!, attrs)
       node.parentElement = parent
       parent.children.push(node)
-      if (!['input', 'br', 'meta', 'hr'].includes(node.tagName)) stack.push(node)
+      if (!token.endsWith('/>') && !['input', 'br', 'meta', 'hr', 'img'].includes(node.tagName)) stack.push(node)
     }
   }
   matches(selector: string): boolean {
@@ -67,13 +68,17 @@ class Element {
   }
   querySelector(selector: string) { return this.querySelectorAll(selector)[0] || null }
   getBoundingClientRect() { return { top: 100, height: 20 } }
+  setPointerCapture(id: number) { this.capturedPointers.add(id) }
+  hasPointerCapture(id: number) { return this.capturedPointers.has(id) }
+  releasePointerCapture(id: number) { this.capturedPointers.delete(id) }
   addEventListener(type: string, listener: Listener) {
     this.listeners.set(type, [...this.listeners.get(type) || [], listener])
   }
   dispatch(type: string, options: Partial<FakeEvent> = {}) {
     const transferData = new Map<string, string>()
     const event: FakeEvent = {
-      target: this, clientY: 101, relatedTarget: null, key: '', defaultPrevented: false, stopped: false,
+      target: this, clientX: 20, clientY: 101, pointerType: 'mouse', pointerId: 1, button: 0, isPrimary: true,
+      relatedTarget: null, key: '', defaultPrevented: false, stopped: false,
       dataTransfer: {
         effectAllowed: '', dropEffect: '',
         setData(format, data) { transferData.set(format, data) },
@@ -99,7 +104,12 @@ class Element {
 }
 interface FakeEvent {
   target: Element
+  clientX: number
   clientY: number
+  pointerType: string
+  pointerId: number
+  button: number
+  isPrimary: boolean
   relatedTarget: Element | null
   key: string
   defaultPrevented: boolean
@@ -126,13 +136,14 @@ interface Request {
   method: string
   path: string
   headers?: Record<string, string>
-  body?: { groups: WatchlistState['groups']; baseUpdatedAt: number; name?: string }
+  body?: { groups: WatchlistState['groups']; baseUpdatedAt: number; name?: string; query?: string; code?: string }
 }
 type PendingRequest = { request: Request; resolve: (result: ReturnType<typeof response>) => void; reject: (error: Error) => void }
 
-async function page(options: { savedToken?: boolean; cookie?: boolean } = {}) {
+async function page(options: { savedToken?: boolean; cookie?: boolean; deferSearch?: boolean; failFirstLoad?: boolean } = {}) {
   const html = renderWatchlistPage()
   const document = new Element('document')
+  let pointerTarget: Element | null = null
   document.innerHTML = /<body>([\s\S]*?)<script>/.exec(html)![1]!
   const el = (selector: string, root: Element = document) => {
     const result = root.querySelector(selector)
@@ -142,6 +153,7 @@ async function page(options: { savedToken?: boolean; cookie?: boolean } = {}) {
   const requests: Request[] = []
   const writes: PendingRequest[] = []
   const mutations: PendingRequest[] = []
+  const searches: PendingRequest[] = []
   let remote = fixture()
   let readError = false
   let readGate: Promise<void> | null = null
@@ -153,7 +165,7 @@ async function page(options: { savedToken?: boolean; cookie?: boolean } = {}) {
     if (request.method === 'GET') {
       if (options.cookie === false && requests.length === 1) return response(401, { error: 'unauthorized' })
       if (readGate) await readGate
-      if (readError) throw new Error('offline')
+      if (readError || (options.failFirstLoad && requests.length === 2)) throw new Error('offline')
       return response(200, clone(remote))
     }
     if (path === '/v1/watchlist/replace') {
@@ -163,9 +175,11 @@ async function page(options: { savedToken?: boolean; cookie?: boolean } = {}) {
       return new Promise<ReturnType<typeof response>>((resolve, reject) => mutations.push({ request, resolve, reject }))
     }
     if (path === '/v1/search') {
-      return request.headers?.Authorization === 'Bearer synthetic-token'
-        ? response(200, { candidates: [] })
-        : response(401, { error: 'unauthorized' })
+      if (request.headers?.Authorization !== 'Bearer synthetic-token') return response(401, { error: 'unauthorized' })
+      if (options.deferSearch) {
+        return new Promise<ReturnType<typeof response>>((resolve, reject) => searches.push({ request, resolve, reject }))
+      }
+      return response(200, { candidates: [] })
     }
     return response(200, clone(remote))
   }
@@ -173,6 +187,7 @@ async function page(options: { savedToken?: boolean; cookie?: boolean } = {}) {
     document: {
       getElementById: (id: string) => el('#' + id),
       querySelector: (selector: string) => document.querySelector(selector),
+      elementFromPoint: () => pointerTarget,
       addEventListener: document.addEventListener.bind(document),
     },
     localStorage: { getItem: () => options.savedToken ? 'synthetic-token' : null, setItem() {} },
@@ -181,14 +196,23 @@ async function page(options: { savedToken?: boolean; cookie?: boolean } = {}) {
   await tick()
   const group = (id: string) => el(`[data-action="group-row"][data-id="${id}"]`)
   const codeRow = (id: string, code: string) => el(`[data-action="code-row"][data-id="${id}"][data-code="${code}"]`)
-  const startGroup = (id: string) => el('[data-drag="group"]', group(id)).dispatch('dragstart')
-  const startCode = (id: string, code: string) => el('[data-drag="code"]', codeRow(id, code)).dispatch('dragstart')
-  const order = () => el('#groups').querySelectorAll('[data-action="group-row"]').map(g => ({
-    id: g.getAttribute('data-id'), codes: g.querySelectorAll('[data-action="code-row"]').map(c => c.getAttribute('data-code')),
-  }))
+  let transfer: FakeEvent['dataTransfer'] | undefined
+  const start = (handle: Element) => {
+    const event = handle.dispatch('dragstart')
+    transfer = event.defaultPrevented ? undefined : event.dataTransfer
+    return event
+  }
+  const startGroup = (id: string) => start(el('[data-drag="group"]', group(id)))
+  const startCode = (id: string, code: string) => start(el('[data-drag="code"]', codeRow(id, code)))
+  const select = (id: string) => el('[data-action="select-group"]', group(id)).dispatch('click')
+  const detail = () => el('[data-action="group-detail"]', el('#groupDetail'))
+  const groupIds = () => el('#groupList').querySelectorAll('[data-action="group-row"]').map(row => row.getAttribute('data-id'))
+  const codes = () => detail().querySelectorAll('[data-action="code-row"]').map(row => row.getAttribute('data-code'))
   const drop = (target: Element, after = false) => {
-    const over = target.dispatch('dragover', { clientY: after ? 119 : 101 })
-    target.dispatch('drop', { clientY: after ? 119 : 101 })
+    const sample = { clientY: after ? 119 : 101, ...(transfer && { dataTransfer: transfer }) }
+    const over = target.dispatch('dragover', sample)
+    target.dispatch('drop', sample)
+    transfer = undefined
     return over
   }
   const succeed = async (index: number, revision: number) => {
@@ -197,7 +221,8 @@ async function page(options: { savedToken?: boolean; cookie?: boolean } = {}) {
     write.resolve(response(200, clone(remote)))
     await tick()
   }
-  return { el, group, codeRow, startGroup, startCode, order, drop, requests, writes, mutations, succeed,
+  return { el, group, select, detail, groupIds, codes, codeRow, startGroup, startCode, drop, requests, writes, mutations, searches, succeed,
+    pointAt: (node: Element) => { pointerTarget = node },
     message: () => el('#operationMsg').textContent,
     setRemote: (data: WatchlistState) => { remote = data },
     pauseReads: () => {
@@ -213,11 +238,12 @@ async function page(options: { savedToken?: boolean; cookie?: boolean } = {}) {
 test('only explicit handles are draggable; operation feedback is outside the hidden login card', async () => {
   const p = await page({ savedToken: true })
   const handles = p.el('#groups').querySelectorAll('[draggable="true"]')
-  assert.equal(handles.length, 8)
+  assert.equal(handles.length, 6)
   assert.ok(handles.every(handle => handle.classList.contains('drag-handle')))
   assert.equal(p.group('a').getAttribute('draggable'), null)
   assert.equal(p.codeRow('a', 'SZ000001').getAttribute('draggable'), null)
   assert.equal(p.el('#operationMsg').closest('#login'), null)
+  assert.equal(p.el('#operationMsg').getAttribute('role'), 'status')
   assert.equal(p.el('#operationMsg').getAttribute('aria-live'), 'polite')
   assert.ok(p.el('#login').classList.contains('hidden'))
   assert.equal(p.requests.length, 2, 'one session probe and one load, even with a saved token')
@@ -233,9 +259,10 @@ test('stock events bubble through the card without becoming a group gesture or s
   assert.ok(over.defaultPrevented)
   // The detached original row and a fresh parent cannot consume the same source again.
   target.dispatch('drop')
-  p.el('[data-drop="group"]', p.group('b')).dispatch('drop')
+  p.group('b').dispatch('drop')
   assert.equal(p.writes.length, 1)
-  assert.deepEqual(p.order(), [
+  assert.deepEqual(p.codes(), ['SZ000002', 'SZ000003', 'SZ000001'])
+  assert.deepEqual(p.writes[0]!.request.body!.groups.map(({ id, codes }) => ({ id, codes })), [
     { id: 'a', codes: ['SZ000002', 'SZ000003', 'SZ000001'] },
     { id: 'b', codes: ['SH600001', 'SH600002'] }, { id: 'c', codes: [] },
   ])
@@ -253,8 +280,8 @@ for (const [source, target, after, expected] of [
   test(`group insertion ${source} ${after ? 'after' : 'before'} ${target}`, async () => {
     const p = await page()
     p.startGroup(source)
-    p.drop(target === 'end' ? p.el('[data-drop="group-end"]') : p.el('[data-drop="group"]', p.group(target)), after)
-    assert.equal(p.order().map(g => g.id).join(''), expected)
+    p.drop(target === 'end' ? p.el('[data-drop="group-end"]') : p.group(target), after)
+    assert.equal(p.groupIds().join(''), expected)
     assert.equal(p.writes.length, expected === 'abc' ? 0 : 1)
   })
 }
@@ -268,8 +295,8 @@ for (const [source, target, after, expected] of [
   test(`stock insertion ${source} ${after ? 'after' : 'before'} ${target || 'end'}`, async () => {
     const p = await page()
     p.startCode('a', 'SZ00000' + source)
-    p.drop(target ? p.codeRow('a', 'SZ00000' + target) : p.el('[data-drop="code-end"]', p.group('a')), after)
-    assert.equal(p.order()[0]!.codes.map(code => code!.slice(-1)).join(''), expected)
+    p.drop(target ? p.codeRow('a', 'SZ00000' + target) : p.el('[data-drop="code-end"]', p.detail()), after)
+    assert.equal(p.codes().map(code => code!.slice(-1)).join(''), expected)
     assert.equal(p.writes.length, expected === '123' ? 0 : 1)
   })
 }
@@ -277,30 +304,36 @@ for (const [source, target, after, expected] of [
 test('cross-group, cross-kind, controls, external and cancelled drags cannot mutate or save', async () => {
   const p = await page()
   for (const selector of ['input', 'button', '.stock-code', '[data-action="code-row"]']) {
-    assert.ok(p.el(selector, p.group('a')).dispatch('dragstart').defaultPrevented)
+    assert.ok(p.el(selector, p.detail()).dispatch('dragstart').defaultPrevented)
     assert.ok(!p.drop(p.codeRow('a', 'SZ000003'), true).defaultPrevented)
   }
-  for (const target of [p.codeRow('b', 'SH600001'), p.el('[data-drop="code-end"]', p.group('b')), p.el('[data-drop="group"]', p.group('b')), p.el('button', p.group('a')), p.el('input', p.group('a'))]) {
+  for (const target of [p.group('b'), p.el('[data-action="select-group"]', p.group('a')), p.el('input', p.detail())]) {
     p.startCode('a', 'SZ000001')
     assert.ok(!p.drop(target).defaultPrevented)
   }
   p.startCode('a', 'SZ000001')
+  p.select('b')
+  assert.ok(!p.drop(p.codeRow('b', 'SH600001')).defaultPrevented)
+  p.select('a')
+  p.startCode('a', 'SZ000001')
   p.el('[data-drag="code"]', p.codeRow('a', 'SZ000001')).dispatch('dragend')
   assert.ok(!p.drop(p.codeRow('a', 'SZ000003')).defaultPrevented)
   assert.equal(p.writes.length, 0)
-  assert.deepEqual(p.order().map(g => g.id), ['a', 'b', 'c'])
+  assert.deepEqual(p.groupIds(), ['a', 'b', 'c'])
 })
 
-test('a group dropped over a nested stock row moves the whole group exactly once', async () => {
+test('group dragging accepts the group selection button but does not reorder from the securities pane', async () => {
   const p = await page()
   p.startGroup('a')
-  const row = p.codeRow('b', 'SH600001')
-  assert.ok(p.drop(p.el('.stock-code', row), true).defaultPrevented)
-  row.dispatch('drop')
+  assert.ok(!p.drop(p.codeRow('a', 'SZ000001'), true).defaultPrevented)
+  assert.equal(p.writes.length, 0)
+  p.startGroup('a')
+  assert.ok(p.drop(p.el('[data-action="select-group"]', p.group('b')), true).defaultPrevented)
   p.group('b').dispatch('drop')
-  assert.equal(p.order().map(group => group.id).join(''), 'bac')
+  assert.deepEqual(p.groupIds(), ['b', 'a', 'c'])
   assert.equal(p.writes.length, 1)
-  assert.deepEqual(p.order()[1]!.codes, ['SZ000001', 'SZ000002', 'SZ000003'])
+  assert.equal(p.detail().getAttribute('data-id'), 'a')
+  assert.deepEqual(p.codes(), ['SZ000001', 'SZ000002', 'SZ000003'])
 })
 
 test('insertion indicator follows before/after placement and clears on leave, invalid targets and cancel', async () => {
@@ -317,7 +350,7 @@ test('insertion indicator follows before/after placement and clears on leave, in
   target.dispatch('dragleave')
   assert.ok(!target.classList.contains('drop-after'))
   target.dispatch('dragover')
-  p.el('input', p.group('a')).dispatch('dragover')
+  p.el('input', p.detail()).dispatch('dragover')
   assert.ok(!target.classList.contains('drop-before'))
   target.dispatch('dragover')
   p.el('[data-drag="code"]', p.codeRow('a', 'SZ000001')).dispatch('dragend')
@@ -326,21 +359,46 @@ test('insertion indicator follows before/after placement and clears on leave, in
   assert.equal(p.writes.length, 0)
 })
 
+test('a touch drag uses the handle and hit-tested row; cancelling a second gesture makes no change', async () => {
+  const p = await page()
+  const groupHandle = p.el('[data-drag="group"]', p.group('a'))
+  const contact = { pointerType: 'touch', pointerId: 7 }
+  p.pointAt(groupHandle)
+  groupHandle.dispatch('pointerdown', contact)
+  p.pointAt(p.el('[data-action="select-group"]', p.group('b')))
+  groupHandle.dispatch('pointermove', { ...contact, clientY: 119 })
+  groupHandle.dispatch('pointerup', { ...contact, clientY: 119 })
+  assert.deepEqual(p.groupIds(), ['b', 'a', 'c'])
+  assert.equal(p.detail().getAttribute('data-id'), 'a')
+  assert.equal(p.writes.length, 1)
+  await p.succeed(0, 101)
+
+  const codeHandle = p.el('[data-drag="code"]', p.codeRow('a', 'SZ000001'))
+  p.pointAt(codeHandle)
+  codeHandle.dispatch('pointerdown', contact)
+  p.pointAt(p.codeRow('a', 'SZ000003'))
+  codeHandle.dispatch('pointermove', { ...contact, clientY: 119 })
+  codeHandle.dispatch('pointercancel', contact)
+  codeHandle.dispatch('pointerup', { ...contact, clientY: 119 })
+  assert.deepEqual(p.codes(), ['SZ000001', 'SZ000002', 'SZ000003'])
+  assert.equal(p.writes.length, 1)
+})
+
 test('rapid reorders serialize immutable snapshots with each acknowledged server revision', async () => {
   const p = await page()
   p.startCode('a', 'SZ000001')
-  p.drop(p.el('[data-drop="code-end"]', p.group('a')))
+  p.drop(p.el('[data-drop="code-end"]', p.detail()))
   p.startGroup('a')
   p.drop(p.el('[data-drop="group-end"]'))
   assert.equal(p.writes.length, 1)
   assert.deepEqual(p.writes[0]!.request.body!.groups.map(g => g.id), ['a', 'b', 'c'])
-  assert.deepEqual(p.order().map(g => g.id), ['b', 'c', 'a'])
+  assert.deepEqual(p.groupIds(), ['b', 'c', 'a'])
   await p.succeed(0, 201)
   assert.equal(p.writes.length, 2)
   assert.equal(p.writes[1]!.request.body!.baseUpdatedAt, 201)
   assert.deepEqual(p.writes[1]!.request.body!.groups.map(g => g.id), ['b', 'c', 'a'])
   assert.deepEqual(p.writes[1]!.request.body!.groups[2]!.codes, ['SZ000002', 'SZ000003', 'SZ000001'])
-  assert.deepEqual(p.order().map(g => g.id), ['b', 'c', 'a'])
+  assert.deepEqual(p.groupIds(), ['b', 'c', 'a'])
   assert.match(p.message(), /正在保存/)
   await p.succeed(1, 301)
   assert.equal(p.message(), '顺序已保存')
@@ -349,19 +407,26 @@ test('rapid reorders serialize immutable snapshots with each acknowledged server
   assert.equal(p.writes[2]!.request.body!.baseUpdatedAt, 301)
 })
 
-test('arrow buttons share the save queue and boundary arrows remain no-ops', async () => {
+test('selecting groups updates only the details and the list contains no security rows or ordering arrows', async () => {
   const p = await page()
-  p.el('[data-action="move-group"][data-id="a"][data-dir="-1"]').dispatch('click')
-  p.el('[data-action="move-code"][data-id="a"][data-code="SZ000001"][data-dir="-1"]').dispatch('click')
+  assert.deepEqual(p.groupIds(), ['a', 'b', 'c'])
+  assert.equal(p.detail().getAttribute('data-id'), 'a')
+  assert.equal(p.el('#groupList').querySelectorAll('[data-action="code-row"], [data-action="code-input"]').length, 0)
+  assert.equal(p.el('#groupDetail').querySelectorAll('[data-action="group-row"]').length, 0)
+  assert.match(p.el('#groupCount').textContent, /3/)
+  assert.doesNotMatch(p.el('#app').textContent, /[↑↓]|上移|下移/)
+  for (const [id, codes] of [['b', ['SH600001', 'SH600002']], ['c', []], ['a', ['SZ000001', 'SZ000002', 'SZ000003']]] as const) {
+    p.select(id)
+    assert.equal(p.detail().getAttribute('data-id'), id)
+    const current = p.el('#groupList').querySelectorAll('[data-action="select-group"][aria-current="true"]')
+    assert.deepEqual(current.map(button => button.getAttribute('data-id')), [id])
+    assert.deepEqual(p.codes(), codes)
+    const groups = p.el('#groups')
+    assert.equal(groups.querySelectorAll('[data-action="move-group"], [data-action="move-code"], [data-dir]').length, 0)
+    assert.doesNotMatch(groups.textContent, /[↑↓]|上移|下移/)
+  }
   assert.equal(p.writes.length, 0)
-  p.el('[data-action="move-group"][data-id="a"][data-dir="1"]').dispatch('click')
-  p.el('[data-action="move-code"][data-id="a"][data-code="SZ000001"][data-dir="1"]').dispatch('click')
-  assert.deepEqual(p.order().map(g => g.id), ['b', 'a', 'c'])
-  assert.equal(p.writes.length, 1)
-  await p.succeed(0, 101)
-  assert.equal(p.writes.length, 2)
-  assert.deepEqual(p.writes[1]!.request.body!.groups[1]!.codes, ['SZ000002', 'SZ000001', 'SZ000003'])
-  await p.succeed(1, 102)
+  assert.equal(p.mutations.length, 0)
 })
 
 test('409 displays authoritative cloud data, discards queued orders and uses the new revision on retry', async () => {
@@ -375,7 +440,7 @@ test('409 displays authoritative cloud data, discards queued orders and uses the
   p.writes[0]!.resolve(response(409, { error: 'conflict', ...latest }))
   await tick()
   assert.equal(p.writes.length, 1)
-  assert.deepEqual(p.order().map(g => g.id), ['c', 'b', 'a'])
+  assert.deepEqual(p.groupIds(), ['c', 'b', 'a'])
   assert.match(p.group('c').textContent, /Cloud change/)
   assert.match(p.message(), /云端已有更新.*已恢复云端数据.*已取消/)
   assert.equal(p.requests.filter(r => r.method === 'GET').length, 2)
@@ -397,7 +462,7 @@ for (const failure of ['network', 'http', 'malformed'] as const) {
     else p.writes[0]!.resolve(response(failure === 'http' ? 500 : 200, { error: 'broken' }))
     await tick()
     assert.equal(p.writes.length, 1)
-    assert.deepEqual(p.order().map(g => g.id), ['b', 'c', 'a'])
+    assert.deepEqual(p.groupIds(), ['b', 'c', 'a'])
     assert.match(p.message(), /保存顺序失败.*已恢复云端数据/)
     assert.equal(p.requests.filter(r => r.method === 'GET').length, 3)
     p.startGroup('b'); p.drop(p.el('[data-drop="group-end"]'))
@@ -411,11 +476,10 @@ test('unconfirmed save and failed read-back block edits until a successful expli
   p.failReads()
   p.writes[0]!.reject(new Error('offline'))
   await tick()
-  assert.deepEqual(p.order().map(g => g.id), ['a', 'b', 'c'])
+  assert.deepEqual(p.groupIds(), ['a', 'b', 'c'])
   assert.match(p.message(), /无法确认云端数据.*上次确认/)
   assert.ok(p.startGroup('a').defaultPrevented)
   p.drop(p.el('[data-drop="group-end"]'))
-  p.el('[data-action="move-group"][data-id="a"][data-dir="1"]').dispatch('click')
   p.el('[data-action="del-group"][data-id="a"]').dispatch('click')
   assert.equal(p.writes.length, 1)
   assert.equal(p.requests.filter(r => r.method === 'DELETE').length, 0)
@@ -450,15 +514,16 @@ test('refresh, auth changes and structural edits cannot race pending order saves
 test('acknowledging one order does not cancel another drag already in progress', async () => {
   const p = await page()
   p.startGroup('a'); p.drop(p.el('[data-drop="group-end"]'))
+  p.select('b')
   p.startCode('b', 'SH600001')
   const source = p.codeRow('b', 'SH600001')
   await p.succeed(0, 101)
   assert.equal(p.codeRow('b', 'SH600001'), source, 'save acknowledgement keeps existing DOM')
   assert.ok(source.classList.contains('dragging'))
-  p.drop(p.el('[data-drop="code-end"]', p.group('b')))
+  p.drop(p.el('[data-drop="code-end"]', p.detail()))
   assert.equal(p.writes.length, 2)
   assert.equal(p.writes[1]!.request.body!.baseUpdatedAt, 101)
-  assert.deepEqual(p.order()[0]!.codes, ['SH600002', 'SH600001'])
+  assert.deepEqual(p.codes(), ['SH600002', 'SH600001'])
 })
 
 for (const selector of ['[data-action="code-input"][data-id="a"]', '#newGroupName', '#token']) {
@@ -473,7 +538,7 @@ for (const selector of ['[data-action="code-input"][data-id="a"]', '#newGroupNam
       assert.equal(input.value, 'typed text')
       assert.equal(p.writes.length, 0)
       assert.equal(p.mutations.length, 0)
-      assert.deepEqual(p.order().map(g => g.id), ['a', 'b', 'c'])
+      assert.deepEqual(p.groupIds(), ['a', 'b', 'c'])
       assert.ok(!p.el('#groups').classList.contains('sorting'))
       dataTransfer.setData('text/plain', ' external text')
       assert.ok(!input.dispatch('drop', { dataTransfer }).defaultPrevented)
@@ -493,7 +558,7 @@ test('reconciliation and refresh block gestures until their reads finish', async
   assert.equal(p.writes.length, 1)
   resume()
   await tick()
-  assert.deepEqual(p.order().map(g => g.id), ['a', 'b', 'c'])
+  assert.deepEqual(p.groupIds(), ['a', 'b', 'c'])
   const finishRefresh = p.pauseReads()
   p.el('#refresh').dispatch('click')
   assert.ok(p.startGroup('a').defaultPrevented)
@@ -513,10 +578,20 @@ test('a later failed queued save falls back to the last acknowledged order, not 
   p.failReads()
   p.writes[1]!.reject(new Error('offline'))
   await tick()
-  assert.deepEqual(p.order().map(g => g.id), ['b', 'c', 'a'])
+  assert.deepEqual(p.groupIds(), ['b', 'c', 'a'])
   assert.match(p.message(), /无法确认云端数据/)
   assert.ok(p.startGroup('b').defaultPrevented)
   assert.equal(p.writes.length, 2)
+})
+
+test('an authenticated first load can be retried without entering a token', async () => {
+  const p = await page({ failFirstLoad: true })
+  assert.ok(p.el('#login').classList.contains('hidden'))
+  assert.ok(!p.el('#pageTools').classList.contains('hidden'))
+  assert.match(p.message(), /请刷新重试/)
+  p.el('#refresh').dispatch('click')
+  await tick()
+  assert.deepEqual(p.groupIds(), ['a', 'b', 'c'])
 })
 
 for (const cookie of [true, false]) {
@@ -535,6 +610,120 @@ for (const cookie of [true, false]) {
   })
 }
 
+for (const finalGroup of ['b', 'a']) {
+  test(`leaving a group invalidates its pending search even when the final selection is ${finalGroup}`, async () => {
+    const p = await page({ savedToken: true, deferSearch: true })
+    p.el('[data-action="code-input"]', p.detail()).value = 'first'
+    p.el('[data-action="search-code"]', p.detail()).dispatch('click')
+    p.select('b')
+    if (finalGroup === 'a') p.select('a')
+    assert.equal(p.searches[0]!.request.body!.query, 'first')
+    p.searches[0]!.resolve(response(200, { candidates: [{ code: 'SH600099', name: 'First' }] }))
+    await tick()
+    assert.equal(p.mutations.length, 0)
+    assert.equal(p.detail().getAttribute('data-id'), finalGroup)
+    assert.equal(p.el(`[data-candidates="${finalGroup}"]`).textContent.trim(), '')
+  })
+}
+
+test('moving the selected group keeps its search input and actionable candidates through save acknowledgement', async () => {
+  const p = await page({ savedToken: true, deferSearch: true })
+  p.select('b')
+  const input = p.el('[data-action="code-input"]', p.detail())
+  input.value = 'Bank'
+  input.dispatch('input')
+  input.dispatch('keydown', { key: 'Enter' })
+  p.searches[0]!.resolve(response(200, { candidates: [
+    { code: 'SH600098', name: 'Bank One' }, { code: 'SH600099', name: 'Bank Two' },
+  ] }))
+  await tick()
+  const choices = p.el('[data-candidates="b"]', p.detail())
+  const second = p.el('[data-action="pick-candidate"][data-code="SH600099"]', choices)
+  const assertSearchIntact = () => {
+    assert.equal(p.detail().getAttribute('data-id'), 'b')
+    assert.equal(p.el('[data-action="code-input"]', p.detail()), input)
+    assert.equal(input.value, 'Bank')
+    assert.equal(p.el('[data-candidates="b"]', p.detail()), choices)
+    assert.equal(choices.querySelectorAll('[data-action="pick-candidate"]').length, 2)
+    assert.equal(p.el('[data-action="pick-candidate"][data-code="SH600099"]', choices), second)
+  }
+  p.startGroup('b')
+  p.drop(p.el('[data-drop="group-end"]'))
+  assert.deepEqual(p.groupIds(), ['a', 'c', 'b'])
+  assert.equal(p.writes.length, 1)
+  assertSearchIntact()
+  await p.succeed(0, 101)
+  assertSearchIntact()
+
+  second.dispatch('click')
+  assert.equal(p.mutations.length, 1)
+  assert.equal(p.mutations[0]!.request.method, 'POST')
+  assert.equal(p.mutations[0]!.request.path, '/v1/watchlist/groups/b/codes')
+  assert.equal(p.mutations[0]!.request.body!.code, 'SH600099')
+  const updated = fixture()
+  updated.groups = clone(p.writes[0]!.request.body!.groups)
+  updated.groups.find(group => group.id === 'b')!.codes.push('SH600099')
+  updated.updatedAt = 102
+  p.mutations[0]!.resolve(response(200, updated))
+  await tick()
+  assert.equal(p.detail().getAttribute('data-id'), 'b')
+  assert.deepEqual(p.codes(), ['SH600001', 'SH600002', 'SH600099'])
+})
+
+test('selecting a search result and deleting a security send mutations to the displayed group only', async () => {
+  const p = await page({ savedToken: true, deferSearch: true })
+  p.select('b')
+  const input = p.el('[data-action="code-input"]', p.detail())
+  input.value = 'result'
+  input.dispatch('keydown', { key: 'Enter' })
+  assert.equal(p.searches[0]!.request.body!.query, 'result')
+  p.searches[0]!.resolve(response(200, { candidates: [
+    { code: 'SZ000001', name: 'One' }, { code: 'SH600099', name: 'Another' },
+  ] }))
+  await tick()
+  p.el('[data-action="pick-candidate"][data-code="SZ000001"]', p.detail()).dispatch('click')
+  assert.equal(p.mutations.length, 1)
+  assert.equal(p.mutations[0]!.request.method, 'POST')
+  assert.equal(p.mutations[0]!.request.path, '/v1/watchlist/groups/b/codes')
+  assert.equal(p.mutations[0]!.request.body!.code, 'SZ000001')
+  const added = fixture()
+  added.groups[1]!.codes.push('SZ000001')
+  p.mutations[0]!.resolve(response(200, added))
+  await tick()
+  assert.deepEqual(p.codes(), ['SH600001', 'SH600002', 'SZ000001'])
+  const remove = p.el('[data-action="del-code"]', p.codeRow('b', 'SZ000001'))
+  assert.equal(remove.textContent.trim(), '✕')
+  assert.match(remove.getAttribute('aria-label') ?? '', /(?:删除|移除).*(?:SZ000001|One)/)
+  remove.dispatch('click')
+  assert.equal(p.mutations.length, 2)
+  assert.equal(p.mutations[1]!.request.method, 'DELETE')
+  assert.equal(p.mutations[1]!.request.path, '/v1/watchlist/groups/b/codes/SZ000001')
+  p.mutations[1]!.resolve(response(200, fixture()))
+  await tick()
+  p.select('a')
+  assert.deepEqual(p.codes(), ['SZ000001', 'SZ000002', 'SZ000003'])
+})
+
+test('deleting the selected group selects an existing group and leaves its securities intact', async () => {
+  const p = await page()
+  p.select('b')
+  const remove = p.el('[data-action="del-group"][data-id="b"]')
+  assert.equal(remove.textContent.trim(), '✕')
+  assert.match(remove.getAttribute('aria-label') ?? '', /删除.*Beta/)
+  remove.dispatch('click')
+  assert.equal(p.mutations.length, 1)
+  assert.equal(p.mutations[0]!.request.method, 'DELETE')
+  assert.equal(p.mutations[0]!.request.path, '/v1/watchlist/groups/b')
+  const latest = fixture()
+  latest.groups.splice(1, 1)
+  p.mutations[0]!.resolve(response(200, latest))
+  await tick()
+  assert.deepEqual(p.groupIds(), ['a', 'c'])
+  const id = p.detail().getAttribute('data-id')
+  assert.ok(id === 'a' || id === 'c')
+  assert.deepEqual(p.codes(), latest.groups.find(group => group.id === id)!.codes)
+})
+
 test('duplicate group validation preserves the input and permits correction and retry without refresh', async () => {
   const p = await page()
   p.el('#newGroupName').value = 'Alpha'
@@ -546,7 +735,7 @@ test('duplicate group validation preserves the input and permits correction and 
   assert.doesNotMatch(p.message(), /刷新/)
   assert.equal(p.el('#operationMsg').className, 'msg err')
   assert.equal(p.el('#newGroupName').value, 'Alpha')
-  assert.deepEqual(p.order().map(g => g.id), ['a', 'b', 'c'])
+  assert.deepEqual(p.groupIds(), ['a', 'b', 'c'])
   p.el('#newGroupName').value = 'Delta'
   p.el('#addGroup').dispatch('click')
   assert.equal(p.mutations.length, 2)
@@ -558,7 +747,7 @@ test('duplicate group validation preserves the input and permits correction and 
   await tick()
   assert.equal(p.el('#newGroupName').value, '')
   assert.equal(p.message(), '已保存')
-  assert.deepEqual(p.order().map(g => g.id), ['a', 'b', 'c', 'd'])
+  assert.deepEqual(p.groupIds(), ['a', 'b', 'c', 'd'])
   assert.equal(p.requests.filter(r => r.method === 'GET').length, 2)
   p.startGroup('a'); p.drop(p.el('[data-drop="group-end"]'))
   assert.equal(p.writes[0]!.request.body!.baseUpdatedAt, 200)
@@ -584,7 +773,7 @@ for (const failure of ['network', 'http', 'malformed', 'unstructured-400'] as co
     assert.equal(p.writes.length, 0)
     p.el('#refresh').dispatch('click')
     await tick()
-    assert.deepEqual(p.order().map(g => g.id), ['a', 'b', 'c', 'd'])
+    assert.deepEqual(p.groupIds(), ['a', 'b', 'c', 'd'])
     p.startGroup('a'); p.drop(p.el('[data-drop="group-end"]'))
     assert.equal(p.writes[0]!.request.body!.baseUpdatedAt, 300)
   })

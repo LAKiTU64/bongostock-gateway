@@ -1,6 +1,6 @@
 # bongostock-gateway
 
-一个供 BongoStock 使用的轻量行情与资讯网关。它不保存账号、不做交易，也不把 Token 或妙想 API Key 写入 Git。服务端内部调用 `stock-api@2.7.3`，为分时和 5 日补充东方财富→腾讯备用数据源，并可选转发东方财富妙想 `news-search`。
+一个供 BongoStock 使用的轻量行情、资讯与视频网关。它不做交易，也不把 Token、妙想 API Key 或 B 站登录凭据写入 Git。服务端内部调用 `stock-api@2.7.3`，为分时和 5 日补充东方财富→腾讯备用数据源，并可选转发东方财富妙想 `news-search`。视频列表、封面、扫码登录和播放均由本网关转发，客户端不直连 B 站。
 
 ## 当前接口
 
@@ -33,14 +33,31 @@
 
 `/v1/quotes`、`/v1/search`、`/v1/klines` 和 `/v1/trends` 保持 BongoStock 客户端现有调用方式不变。客户端是否使用扩展接口由客户端自行决定。
 
-`/v1/` 请求需要 `Authorization: Bearer <token>`。证券代码位于 POST JSON 正文中；服务日志只记录方法、路径、状态码和耗时，不记录正文或 Token。
+信息流与媒体（可选，给客户端的信息流面板用）：
+
+- `GET /v1/feeds`：支持 B 站推荐（`rcmd`）、每周必看（`weekly`）、排行（`rank`）、关注视频（`dynamic`）；兼容热门（`bili`）与 V2EX 热门（`v2ex`）；
+- `GET /v1/media/stream`：代理 B 站视频字节流，支持 `Range` 透传，供 `<video>` 直接播放；缺少 `cid` 时按 `bvid` 查询；
+- `GET /v1/media/cover`：按 `bvid` 代理压缩封面图；
+- 只接受结构化参数，**不接受任意 URL**，避免网关被当成开放代理；
+- 客户端默认使用 `qn=16`（360P）；实际可用画质取决于上游返回结果与账号权限，不保证所有视频都可播放；
+- 排行不可用时可回退热门，响应通过 `fallbackSource` 和 `notice` 明确标注；
+- 推荐与关注缓存按登录凭据隔离，刷新会清除该来源已缓存的分页。
+
+B 站账号：
+
+- `GET /v1/bili/qrcode`、`GET /v1/bili/qrcode/poll`：生成二维码并查询扫码状态；
+- `GET /v1/bili/status`、`DELETE /v1/bili/session`：查询状态与退出本网关账号；
+- 扫码后登录凭据只保存在网关的 `BONGOSTOCK_BILI_SESSION_FILE`，默认 `/var/lib/bongostock-gateway/bili-session.json`，文件权限为 `600`，服务用户必须可写；
+- 同一网关共用一个 B 站账号。未登录可查看游客推荐、每周必看和排行；关注视频需要登录。账号登录状态过期后需重新扫码。
+
+JSON `/v1/` 请求需要 `Authorization: Bearer <token>`；媒体接口另支持 query `token`，自选管理接口支持 `bs_session` Cookie。账号接口只接受 Bearer，不接受这两种替代方式。服务日志只记录方法、路径、状态码和耗时，不记录正文、查询参数或凭据。
 
 协议字段和示例见 [BongoStock 外接行情协议](https://github.com/LAKiTU64/bongostock/blob/main/docs/EXTERNAL_MARKET_API_V1.md)。
 完整 HTTP 路由、扩展参数和错误状态见 [API.md](API.md)。
 
 ## 本地开发
 
-需要 Node.js 18 或更高版本。项目不依赖数据库或原生编译扩展：
+需要 Node.js 20 或更高版本。项目不依赖数据库或原生编译扩展：
 
 ```bash
 pnpm install
@@ -98,6 +115,9 @@ curl -X POST http://127.0.0.1:8787/v1/klines \
 - 请求正文最大 64 KiB；
 - 默认每个客户端每分钟最多 120 个请求；
 - 报价缓存约 5 秒，趋势缓存约 30 秒，日 K 缓存约 5 分钟；
+- 信息流缓存约 10 分钟；视频直链与封面地址各缓存约 30 分钟；
+- `/v1/media/*` 使用独立限流桶，配额为每分钟请求数的 20 倍，不与行情争用；
+- 单路 360P 视频约 370 kbps，720P 约 1 Mbps；视频流不设服务端超时，客户端断开时同步断开上游；
 - 自选最多 8 个分组、去重后最多 300 只证券，分组名最长 20 字符；
 - HTTP 会暴露请求正文，跨设备部署应使用 HTTPS；
 - HTTPS 可以保护传输内容，但服务器和上游行情源仍能看到请求的证券代码；

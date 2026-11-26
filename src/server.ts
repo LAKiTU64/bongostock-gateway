@@ -3,13 +3,24 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { URL } from 'node:url'
 
 import type { GatewayConfig } from './config.js'
-import type { MarketProvider, NewsProvider } from './types.js'
+import type { FeedProvider, MarketProvider, MediaProvider, MediaUpstream, NewsProvider } from './types.js'
+import type { BiliAuthService } from './providers/biliAuth.js'
+import type { BiliHistoryService } from './providers/biliHistory.js'
 import {
   clientAddress,
   parseCodes,
   parseCount,
   parseDays,
   parseAdjust,
+  parseBvid,
+  parseBiliHistoryQuery,
+  parseBiliProgress,
+  parseCid,
+  parseFeedCursor,
+  parseFeedPage,
+  parseFeedSize,
+  parseFeedSource,
+  parseMediaQuality,
   parseObject,
   parsePeriod,
   parseSearchQuery,
@@ -33,13 +44,40 @@ function json(response: ServerResponse, statusCode: number, value: unknown) {
   response.end(body)
 }
 
+/** 固定时间比较，避免通过响应时间推断密钥。 */
+function matchesSecret(actual: string, expected: string) {
+  return timingSafeEqual(
+    createHash('sha256').update(Buffer.from(actual)).digest(),
+    createHash('sha256').update(Buffer.from(expected)).digest(),
+  )
+}
+
 function bearerMatches(request: IncomingMessage, expected: string) {
   const header = request.headers.authorization ?? ''
   const prefix = 'Bearer '
   if (!header.startsWith(prefix)) return false
-  const actual = Buffer.from(header.slice(prefix.length))
-  const target = Buffer.from(expected)
-  return actual.length === target.length && timingSafeEqual(createHash('sha256').update(actual).digest(), createHash('sha256').update(target).digest())
+  return matchesSecret(header.slice(prefix.length), expected)
+}
+
+/**
+ * 管理页的会话 cookie。
+ *
+ * 页面里的 fetch 走不了 Authorization 头（用户直接用浏览器打开，没有客户端帮忙注入），
+ * 所以带 ?t= 打开一次，服务端换成 cookie。cookie 里放的是派生的哈希而不是 token 本身，
+ * 即使被看到也不能直接拿去当 Bearer 用。
+ */
+const WATCHLIST_COOKIE = 'bs_session'
+const WATCHLIST_COOKIE_MAX_AGE = 30 * 24 * 60 * 60
+
+function watchlistSessionValue(token: string) {
+  return createHash('sha256').update(`bongostock-watchlist:${token}`).digest('hex')
+}
+
+function hasWatchlistSession(request: IncomingMessage, token: string) {
+  const raw = request.headers.cookie
+  if (typeof raw !== 'string' || raw.length === 0) return false
+  const expected = `${WATCHLIST_COOKIE}=${watchlistSessionValue(token)}`
+  return raw.split(';').some(part => part.trim() === expected)
 }
 
 async function readJson(request: IncomingMessage, maxBytes: number): Promise<unknown> {
@@ -92,11 +130,38 @@ function html(response: ServerResponse, body: string) {
   response.end(body)
 }
 
+/**
+ * 把上游字节流直接转发给客户端，不落内存。
+ * 视频动辄几十 MB，任何「先读完整再返回」的写法都会把进程撑爆。
+ */
+async function pipeMedia(response: ServerResponse, upstream: MediaUpstream) {
+  response.statusCode = upstream.status
+  for (const [name, value] of Object.entries(upstream.headers)) {
+    response.setHeader(name, value)
+  }
+  response.setHeader('X-Content-Type-Options', 'nosniff')
+
+  if (!upstream.body) {
+    response.end()
+    return
+  }
+
+  const stream = upstream.body
+  // 客户端中途关窗或拖进度条时及时断开上游，避免服务器继续空拉流量。
+  response.on('close', () => stream.destroy())
+  stream.on('error', () => response.destroy())
+  stream.pipe(response)
+}
+
 export function createGatewayServer(
   config: GatewayConfig,
   provider: MarketProvider,
   newsProvider?: NewsProvider,
   watchlist?: WatchlistStore,
+  feedProvider?: FeedProvider,
+  mediaProvider?: MediaProvider,
+  biliAuth?: BiliAuthService,
+  biliHistory?: BiliHistoryService,
 ): Server {
   const rateWindows = new Map<string, RateWindow>()
 
@@ -119,6 +184,20 @@ export function createGatewayServer(
       }
 
       if (path === '/watchlist' && method === 'GET') {
+        // 客户端带 ?t=<token> 打开一次，换成 HttpOnly cookie 后跳回干净地址，
+        // 免得 token 留在地址栏和浏览器历史里。
+        const supplied = url.searchParams.get('t')
+        if (supplied && matchesSecret(supplied, config.token)) {
+          const secure = request.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''
+          response.writeHead(302, {
+            'Set-Cookie': `${WATCHLIST_COOKIE}=${watchlistSessionValue(config.token)}; HttpOnly; SameSite=Lax; Path=/${secure}; Max-Age=${WATCHLIST_COOKIE_MAX_AGE}`,
+            'Location': '/watchlist',
+            'Cache-Control': 'no-store',
+          })
+          response.end()
+          return
+        }
+
         html(response, renderWatchlistPage())
         return
       }
@@ -128,19 +207,32 @@ export function createGatewayServer(
         return
       }
 
-      if (!bearerMatches(request, config.token)) {
+      // 三种凭据：Bearer 头（客户端）、会话 cookie（管理页）、query token（媒体标签）。
+      const watchlistRequest = path === '/v1/watchlist' || path.startsWith('/v1/watchlist/')
+      const sessionOk = watchlistRequest && hasWatchlistSession(request, config.token)
+
+      // <video> / <img> 没法带 Authorization 头，所以只对媒体路径接受 ?token=。
+      // 其它接口一律不认 query token，免得 token 混进行情等请求的 URL 和日志。
+      const mediaToken = path.startsWith('/v1/media/') ? url.searchParams.get('token') : null
+      const mediaTokenOk = Boolean(mediaToken) && matchesSecret(String(mediaToken), config.token)
+
+      if (!bearerMatches(request, config.token) && !sessionOk && !mediaTokenOk) {
         json(response, 401, { error: 'unauthorized' })
         return
       }
 
       const address = clientAddress(request, config.trustProxy)
+      // 视频播放会随进度拖动产生大量 Range 请求，单独计一份配额，免得挤占行情请求。
+      const isMediaRequest = path.startsWith('/v1/media/')
+      const bucket = `${address}|${isMediaRequest ? 'media' : 'api'}`
+      const quota = isMediaRequest ? config.rateLimitPerMinute * 20 : config.rateLimitPerMinute
       const now = Date.now()
-      const window = rateWindows.get(address)
+      const window = rateWindows.get(bucket)
       if (!window || now - window.startedAt >= 60_000) {
-        rateWindows.set(address, { startedAt: now, count: 1 })
+        rateWindows.set(bucket, { startedAt: now, count: 1 })
       } else {
         window.count += 1
-        if (window.count > config.rateLimitPerMinute) {
+        if (window.count > quota) {
           json(response, 429, { error: 'rate_limited' })
           return
         }
@@ -173,6 +265,126 @@ export function createGatewayServer(
           },
           watchlist: watchlist !== undefined,
         })
+        return
+      }
+
+      // B站扫码登录：凭据只在本服务器与 B站之间流转，客户端只拿二维码内容和状态。
+      if (path === '/v1/bili/qrcode' && method === 'GET') {
+        if (!biliAuth) {
+          json(response, 501, { error: 'B站登录未配置' })
+          return
+        }
+        json(response, 200, await withinTimeout(biliAuth.generateQrcode(), config.feedTimeoutMs))
+        return
+      }
+
+      if (path === '/v1/bili/qrcode/poll' && method === 'GET') {
+        if (!biliAuth) {
+          json(response, 501, { error: 'B站登录未配置' })
+          return
+        }
+        const qrcodeKey = url.searchParams.get('key') ?? ''
+        if (!/^[A-Za-z0-9_-]{1,128}$/u.test(qrcodeKey)) {
+          json(response, 400, { error: '二维码 key 格式不受支持' })
+          return
+        }
+        json(response, 200, await withinTimeout(biliAuth.poll(qrcodeKey), config.feedTimeoutMs))
+        return
+      }
+
+      if (path === '/v1/bili/status' && method === 'GET') {
+        if (!biliAuth) {
+          json(response, 501, { error: 'B站登录未配置' })
+          return
+        }
+        json(response, 200, await withinTimeout(biliAuth.status(), config.feedTimeoutMs))
+        return
+      }
+
+      if (path === '/v1/bili/session' && method === 'DELETE') {
+        if (!biliAuth) {
+          json(response, 501, { error: 'B站登录未配置' })
+          return
+        }
+        await withinTimeout(biliAuth.clear(), config.feedTimeoutMs)
+        json(response, 200, { ok: true })
+        return
+      }
+
+      if (path === '/v1/bili/history' && method === 'GET') {
+        if (!biliHistory) {
+          json(response, 501, { error: 'B站历史服务未配置' })
+          return
+        }
+        const query = parseBiliHistoryQuery(url.searchParams)
+        json(response, 200, await biliHistory.list(query.mid, query.revision, query.cursor))
+        return
+      }
+
+      if (path === '/v1/bili/progress' && method === 'POST') {
+        if (!biliHistory) {
+          json(response, 501, { error: 'B站历史服务未配置' })
+          return
+        }
+        if (url.search || !/^application\/json(?:\s*;|$)/iu.test(request.headers['content-type'] ?? '')) {
+          throw new RequestValidationError('进度上报只接受无查询参数的 application/json 正文')
+        }
+        const report = parseBiliProgress(await readJson(request, Math.min(config.maxBodyBytes, 4096)))
+        json(response, 200, await biliHistory.report(report))
+        return
+      }
+
+      if (path === '/v1/feeds' && method === 'GET') {
+        if (!feedProvider?.enabled) {
+          json(response, 501, { error: '信息流服务未配置' })
+          return
+        }
+        const result = await withinTimeout(
+          feedProvider.list(
+            parseFeedSource(url.searchParams.get('source')),
+            parseFeedPage(url.searchParams.get('page')),
+            parseFeedSize(url.searchParams.get('size')),
+            { cursor: parseFeedCursor(url.searchParams.get('cursor')), refresh: url.searchParams.get('refresh') === '1' },
+          ),
+          config.feedTimeoutMs,
+        )
+        json(response, 200, result)
+        return
+      }
+
+      if (path === '/v1/bili/parts' && method === 'GET') {
+        if (!mediaProvider?.enabled) {
+          json(response, 501, { error: '媒体服务未配置' })
+          return
+        }
+        const parts = await withinTimeout(mediaProvider.getParts(parseBvid(url.searchParams.get('bvid'))), config.feedTimeoutMs)
+        json(response, 200, parts)
+        return
+      }
+
+      // 媒体路由刻意不套 withinTimeout：超时会把正在播放的视频流从中间掐断。
+      if (path === '/v1/media/stream' && method === 'GET') {
+        if (!mediaProvider?.enabled) {
+          json(response, 501, { error: '媒体服务未配置' })
+          return
+        }
+        const upstream = await mediaProvider.openStream(
+          parseBvid(url.searchParams.get('bvid')),
+          url.searchParams.has('cid') ? parseCid(url.searchParams.get('cid')) : undefined,
+          parseMediaQuality(url.searchParams.get('qn')),
+          request.headers.range,
+        )
+        await pipeMedia(response, upstream)
+        return
+      }
+
+      if (path === '/v1/media/cover' && method === 'GET') {
+        if (!mediaProvider?.enabled) {
+          json(response, 501, { error: '媒体服务未配置' })
+          return
+        }
+        const upstream = await mediaProvider.openCover(parseBvid(url.searchParams.get('bvid')))
+        await pipeMedia(response, upstream)
         return
       }
 
@@ -341,6 +553,11 @@ export function createGatewayServer(
       json(response, 404, { error: 'not_found' })
     } catch (error) {
       const detail = requestError(error)
+      if (response.headersSent) {
+        // 流式响应已经开始输出，状态码改不了了，只能断开连接。
+        response.destroy()
+        return
+      }
       json(response, detail.statusCode, { error: detail.message })
     }
   })

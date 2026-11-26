@@ -14,7 +14,12 @@ export interface GatewayConfig {
   mxApiKey: string
   newsTimeoutMs: number
   newsCacheMs: number
+  feedTimeoutMs: number
+  feedCacheMs: number
+  mediaPlayurlCacheMs: number
+  mediaCoverCacheMs: number
   watchlistFile: string
+  biliSessionFile: string
 }
 
 function integer(value: string | undefined, fallback: number, min: number, max: number) {
@@ -46,6 +51,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     mxApiKey: env.MX_APIKEY?.trim() ?? '',
     newsTimeoutMs: integer(env.BONGOSTOCK_NEWS_TIMEOUT_MS, 15_000, 2_000, 60_000),
     newsCacheMs: integer(env.BONGOSTOCK_NEWS_CACHE_MS, 5 * 60_000, 10_000, 60 * 60_000),
+    feedTimeoutMs: integer(env.BONGOSTOCK_FEED_TIMEOUT_MS, 8_000, 1_000, 30_000),
+    feedCacheMs: integer(env.BONGOSTOCK_FEED_CACHE_MS, 10 * 60_000, 10_000, 60 * 60_000),
+    // B站直链带时效签名，缓存过久会拿到已失效的地址。
+    mediaPlayurlCacheMs: integer(env.BONGOSTOCK_MEDIA_CACHE_MS, 30 * 60_000, 60_000, 120 * 60_000),
+    mediaCoverCacheMs: 30 * 60_000,
     watchlistFile: env.BONGOSTOCK_WATCHLIST_FILE?.trim() || '/var/lib/bongostock-gateway/watchlist.json',
+    biliSessionFile: env.BONGOSTOCK_BILI_SESSION_FILE?.trim() || '/var/lib/bongostock-gateway/bili-session.json',
   }
 }

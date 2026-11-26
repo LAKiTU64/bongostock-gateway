@@ -24,7 +24,12 @@ const config: GatewayConfig = {
   mxApiKey: '',
   newsTimeoutMs: 15_000,
   newsCacheMs: 300_000,
+  feedTimeoutMs: 8_000,
+  feedCacheMs: 600_000,
+  mediaPlayurlCacheMs: 1_800_000,
+  mediaCoverCacheMs: 1_800_000,
   watchlistFile: join(tmpdir(), 'bongostock-watchlist-test.json'),
+    biliSessionFile: join(tmpdir(), 'server.test-bili.json'),
 }
 
 const provider: MarketProvider = {

@@ -95,9 +95,9 @@ export function renderWatchlistPage(): string {
 <body>
 <div class="wrap">
   <h1>BongoStock 自选管理</h1>
-  <div class="sub">与桌面客户端共用同一个 Bearer Token · 数据保存在云端网关</div>
+  <div class="sub">与桌面客户端共用同一个 Bearer Token · 数据保存在云端网关<br>从客户端「打开自选管理页」进入可免输入</div>
 
-  <div class="card toolbar">
+  <div class="card toolbar" id="login">
     <div class="row">
       <input type="password" id="token" placeholder="输入 Bearer Token（与客户端相同）" autocomplete="off">
       <button id="connect">连接</button>
@@ -118,7 +118,7 @@ export function renderWatchlistPage(): string {
 
 <script>
 (function () {
-  var state = { token: '', data: null }
+  var state = { token: '', data: null, session: false }
   var tokenInput = document.getElementById('token')
   var app = document.getElementById('app')
   var groupsEl = document.getElementById('groups')
@@ -134,12 +134,13 @@ export function renderWatchlistPage(): string {
   }
 
   async function api(method, path, body) {
+    // 有 cookie 会话时不必再带 Authorization；两者都没有时服务端会回 401。
+    var headers = { 'Content-Type': 'application/json' }
+    if (state.token) headers['Authorization'] = 'Bearer ' + state.token
+
     var response = await fetch(path, {
       method: method,
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + state.token
-      },
+      headers: headers,
       body: body ? JSON.stringify(body) : undefined
     })
     var payload = null
@@ -396,6 +397,37 @@ export function renderWatchlistPage(): string {
   })
 
   document.getElementById('refresh').addEventListener('click', load)
+
+  // 带 ?t=<token> 打开过一次后，服务端已经下发 HttpOnly cookie。
+  // 先探一次：能用 cookie 就直接进管理界面，不打扰用户；否则退回手输 token 的老路。
+  async function probeSession() {
+    try {
+      var response = await fetch('/v1/watchlist', { method: 'GET' })
+      return response.ok
+    } catch (e) {
+      return false
+    }
+  }
+
+  async function boot() {
+    if (await probeSession()) {
+      state.session = true
+      tokenInput.value = ''
+      document.getElementById('login').classList.add('hidden')
+      app.classList.remove('hidden')
+      await load()
+      return
+    }
+
+    if (saved) {
+      state.token = saved
+      document.getElementById('login').classList.add('hidden')
+      app.classList.remove('hidden')
+      await load()
+    }
+  }
+
+  boot()
 
   groupsEl.addEventListener('click', async function (event) {
     var button = event.target.closest('button[data-action], [data-action="pick-candidate"]')

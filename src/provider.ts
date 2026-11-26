@@ -1,6 +1,8 @@
 import { TtlCache } from './cache.js'
 import type { GatewayConfig } from './config.js'
 import type { KlineAdjust, KlinePeriod, MarketProvider, NewsProvider, ProviderSource } from './types.js'
+import { HttpFeedProvider } from './providers/feeds.js'
+import { BiliMediaProvider } from './providers/media.js'
 import { MxNewsProvider } from './providers/mxNews.js'
 import { StockApiProvider } from './providers/stockApi.js'
 import { TrendProvider } from './providers/trends.js'
@@ -43,6 +45,16 @@ export function createProvider(config: GatewayConfig): MarketProvider {
 
 export function createNewsProvider(config: GatewayConfig): NewsProvider {
   return new MxNewsProvider(config.mxApiKey, config.newsTimeoutMs, config.newsCacheMs)
+}
+
+export function createFeedProvider(config: GatewayConfig, cookieProvider?: () => Promise<string | null>): HttpFeedProvider {
+  // Cookie 由 BiliAuthService 异步提供，未登录时返回 null， feeds 按游客身份请求。
+  return new HttpFeedProvider(config.feedTimeoutMs, config.feedCacheMs, fetch, cookieProvider ?? (async () => null))
+}
+
+export function createMediaProvider(config: GatewayConfig, cookieProvider?: () => Promise<string | null>): BiliMediaProvider {
+  // 建立连接和查询播放地址都复用行情那套超时；视频流本身不受它限制。
+  return new BiliMediaProvider(config.requestTimeoutMs, config.mediaPlayurlCacheMs, config.mediaCoverCacheMs, fetch, cookieProvider)
 }
 
 export function createWatchlistStore(config: GatewayConfig): WatchlistStore {

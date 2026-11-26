@@ -1,6 +1,8 @@
 import type { IncomingMessage } from 'node:http'
+import type { BiliProgressReport } from './providers/biliHistory.js'
+import { validMid } from './providers/biliRequest.js'
 
-import type { NewsDepth, NewsScope, NewsSearchRequest, NewsSort, NewsTimeRange, NewsType } from './types.js'
+import type { FeedSource, MediaQuality, NewsDepth, NewsScope, NewsSearchRequest, NewsSort, NewsTimeRange, NewsType } from './types.js'
 
 export function normalizeMarketCode(value: unknown) {
   const code = String(value ?? '').trim().toUpperCase()
@@ -127,12 +129,99 @@ export function parseNewsRequest(body: Record<string, unknown>): NewsSearchReque
   }
 }
 
+export function parseFeedSource(value: unknown): FeedSource {
+  const source = String(value ?? 'bili').trim().toLowerCase()
+  if (source === 'bili' || source === 'v2ex' || source === 'rcmd' || source === 'weekly' || source === 'rank' || source === 'dynamic') return source
+  throw new RequestValidationError('source 只能是 bili / v2ex / rcmd / weekly / rank / dynamic')
+}
+
+export function parseFeedCursor(value: unknown): string | undefined {
+  if (value === null || value === undefined || value === '') return undefined
+  const cursor = String(value)
+  if (cursor.length > 512 || !/^[A-Za-z0-9_.:-]+$/u.test(cursor)) {
+    throw new RequestValidationError('cursor 格式不受支持')
+  }
+  return cursor
+}
+
+export function parseFeedPage(value: unknown) {
+  const page = Number(value ?? 1)
+  if (!Number.isInteger(page) || page < 1 || page > 50) throw new RequestValidationError('page 必须是 1～50 的整数')
+  return page
+}
+
+export function parseFeedSize(value: unknown) {
+  const size = Number(value ?? 20)
+  if (!Number.isInteger(size) || size < 1 || size > 50) throw new RequestValidationError('size 必须是 1～50 的整数')
+  return size
+}
+
+/**
+ * 只接受结构化的 bvid / cid，不接受任意 URL。
+ * 媒体路由的上游地址一律由服务端自己拼，避免网关被当成开放代理。
+ */
+export function parseBvid(value: unknown) {
+  const bvid = String(value ?? '').trim()
+  if (!/^BV[0-9A-Za-z]{10}$/.test(bvid)) throw new RequestValidationError('bvid 格式不受支持')
+  return bvid
+}
+
+export function parseCid(value: unknown) {
+  const cid = Number(value)
+  if (!Number.isInteger(cid) || cid <= 0 || cid > Number.MAX_SAFE_INTEGER) {
+    throw new RequestValidationError('cid 必须是正整数')
+  }
+  return cid
+}
+
+export function parseMediaQuality(value: unknown): MediaQuality {
+  const quality = Number(value ?? 16)
+  if (quality === 16 || quality === 32 || quality === 64) return quality
+  throw new RequestValidationError('qn 只能是 16、32 或 64')
+}
+
 export function clientAddress(request: IncomingMessage, trustProxy: boolean) {
   if (trustProxy) {
     const forwarded = request.headers['x-forwarded-for']
     if (typeof forwarded === 'string' && forwarded.trim()) return forwarded.split(',')[0]!.trim()
   }
   return request.socket.remoteAddress ?? 'unknown'
+}
+
+export function parseBiliIdentity(value: unknown): { mid: string, revision: string } {
+  const body = parseObject(value)
+  if (typeof body.mid !== 'string' || !validMid(body.mid)) throw new RequestValidationError('mid 必须是正整数十进制字符串')
+  if (typeof body.revision !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/u.test(body.revision)) throw new RequestValidationError('revision 格式不受支持')
+  return { mid: body.mid, revision: body.revision }
+}
+
+export function parseBiliHistoryQuery(query: URLSearchParams): { mid: string, revision: string, cursor?: string } {
+  for (const key of query.keys()) {
+    if (!['mid', 'revision', 'cursor'].includes(key) || query.getAll(key).length !== 1) throw new RequestValidationError('历史查询包含未知或重复参数')
+  }
+  const identity = parseBiliIdentity({ mid: query.get('mid'), revision: query.get('revision') })
+  const cursor = query.get('cursor')
+  if (cursor !== null && (cursor.length === 0 || cursor.length > 1024)) throw new RequestValidationError('历史 cursor 长度不受支持')
+  return { ...identity, ...(cursor !== null ? { cursor } : {}) }
+}
+
+export function parseBiliProgress(value: unknown, nowMs = Date.now()): BiliProgressReport {
+  const body = parseObject(value)
+  const allowed = ['mid', 'revision', 'bvid', 'cid', 'positionSec', 'realtimeSec', 'completed', 'startTs']
+  if (Object.keys(body).some(key => !allowed.includes(key))) throw new RequestValidationError('进度正文包含未知字段')
+  const identity = parseBiliIdentity(body)
+  if (typeof body.bvid !== 'string' || !/^BV[0-9A-Za-z]{10}$/u.test(body.bvid)) throw new RequestValidationError('bvid 格式不受支持')
+  if (typeof body.cid !== 'number') throw new RequestValidationError('cid 必须是正整数')
+  const cid = parseCid(body.cid)
+  for (const key of ['positionSec', 'realtimeSec'] as const) {
+    const seconds = body[key]
+    if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0 || seconds > Number.MAX_SAFE_INTEGER) throw new RequestValidationError(`${key} 必须是有限非负秒数`)
+  }
+  if (typeof body.completed !== 'boolean') throw new RequestValidationError('completed 必须是布尔值')
+  if (typeof body.startTs !== 'number' || !Number.isSafeInteger(body.startTs) || body.startTs <= 0 || body.startTs > Math.floor(nowMs / 1000) + 300) {
+    throw new RequestValidationError('startTs 必须是有效 Unix 秒时间戳，不能超过当前时间五分钟')
+  }
+  return { ...identity, bvid: body.bvid, cid, positionSec: body.positionSec as number, realtimeSec: body.realtimeSec as number, completed: body.completed, startTs: body.startTs }
 }
 
 export class RequestValidationError extends Error {

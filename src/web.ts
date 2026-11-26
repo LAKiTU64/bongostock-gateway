@@ -13,16 +13,16 @@ export function renderWatchlistPage(): string {
 <style>
   :root {
     color-scheme: light dark;
-    --canvas: #f6f7f4;
-    --surface: #fff;
-    --subtle: #f5f6f2;
-    --ink: #232a26;
-    --muted: #626c65;
-    --line: #dce1db;
-    --accent: #28634f;
-    --accent-hover: #1b503e;
+    --canvas: #f5efe7;
+    --surface: #fffaf3;
+    --subtle: #f6efe6;
+    --ink: #443d3e;
+    --muted: #73675f;
+    --line: #ddd6cf;
+    --accent: #755946;
+    --accent-hover: #594435;
     --accent-ink: #fff;
-    --selected: #e8f1e9;
+    --selected: #eedfcf;
     --danger: #ac3737;
     --danger-bg: #fbecec;
     --radius: 12px;
@@ -30,10 +30,10 @@ export function renderWatchlistPage(): string {
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --canvas: #191d1b; --surface: #212622; --subtle: #29302b;
-      --ink: #edf2eb; --muted: #afbab1; --line: #3c453e;
-      --accent: #a0d4b9; --accent-hover: #b8e4cc; --accent-ink: #15291e;
-      --selected: #2a3f33; --danger: #f4a7a3; --danger-bg: #442a29;
+      --canvas: #211e1c; --surface: #2b2623; --subtle: #352f2a;
+      --ink: #f8efe4; --muted: #c6b8aa; --line: #51483f;
+      --accent: #e5c3a4; --accent-hover: #f2d5ba; --accent-ink: #35271f;
+      --selected: #493b31; --danger: #f4a7a3; --danger-bg: #442a29;
     }
   }
   * { box-sizing: border-box; }

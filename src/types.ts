@@ -124,7 +124,7 @@ export type MediaQuality = 16 | 32 | 64
 
 export interface FeedItem {
   id: string
-  source: FeedSource
+  source: FeedSource | 'favorites'
   title: string
   url: string
   /** 指向本网关的封面路径，客户端拼上 baseUrl 即可，不需要知道上游域名。 */
@@ -145,6 +145,8 @@ export interface FeedPage {
   size: number
   hasMore: boolean
   nextCursor?: string | undefined
+  /** 每周必看条目所属期号，与当前返回的集合绑定；其他来源不提供。 */
+  weeklyNumber?: number | undefined
   /** 上游不可用或回退时，客户端必须展示说明，不能把热门冒充排行榜。 */
   notice?: string | undefined
   fallbackSource?: FeedSource | undefined
@@ -152,14 +154,28 @@ export interface FeedPage {
   retrievedAt: string
 }
 
+export interface WeeklyIssue {
+  number: number
+  /** 上游期名（含其提供的日期）；缺省时使用「第 N 期」。 */
+  name: string
+}
+
+export interface WeeklyIssues {
+  issues: WeeklyIssue[]
+}
+
 export interface FeedListOptions {
   cursor?: string | undefined
   refresh?: boolean | undefined
+  /** 仅 weekly；省略时沿用最新一期。 */
+  weeklyNumber?: number | undefined
 }
 
 export interface FeedProvider {
   readonly enabled: boolean
   list(source: FeedSource, page: number, size: number, options?: FeedListOptions): Promise<FeedPage>
+  /** 可选以兼容尚未实现期数目录的 provider。 */
+  listWeeklyIssues?(refresh?: boolean): Promise<WeeklyIssues>
 }
 
 /** 上游媒体响应：状态码、需要透传的响应头，以及尚未读取的字节流。 */

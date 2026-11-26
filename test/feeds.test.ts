@@ -8,7 +8,7 @@ import test from 'node:test'
 
 import type { GatewayConfig } from '../src/config.js'
 import { BiliAuthService } from '../src/providers/biliAuth.js'
-import { HttpFeedProvider } from '../src/providers/feeds.js'
+import { FeedServiceError, HttpFeedProvider } from '../src/providers/feeds.js'
 import { BiliMediaProvider } from '../src/providers/media.js'
 import { createGatewayServer } from '../src/server.js'
 import type { FeedProvider, MarketProvider, MediaProvider } from '../src/types.js'
@@ -332,7 +332,13 @@ test('weekly videos are signed and all entries can be paged without repeating up
   assert.equal(first.hasMore, true)
   assert.equal(second.items.length, 5)
   assert.equal(second.hasMore, false)
+  assert.equal(first.weeklyNumber, 400)
+  assert.equal(second.weeklyNumber, 400)
   assert.notEqual(second.items[0]?.id, first.items[0]?.id)
+  const cached = await feeds.list('weekly', 2, 20)
+  assert.equal(cached.cached, true)
+  assert.equal(cached.weeklyNumber, 400)
+  assert.deepEqual(cached.items, second.items)
   assert.equal(listCalls, 1)
 })
 
@@ -342,16 +348,310 @@ test('refreshing a weekly collection invalidates previously cached later pages',
     const url = new URL(String(input))
     if (url.pathname.endsWith('/nav')) return jsonResponse(WBI_NAV)
     if (url.pathname.endsWith('/series/list')) return jsonResponse({ code: 0, data: { list: [{ number: 400 + revision }] } })
+    assert.equal(url.searchParams.get('number'), String(400 + revision))
     return jsonResponse({ code: 0, data: { list: Array.from({ length: 25 }, (_, i) => video(i + revision * 100)) } })
   })
-  await feeds.list('weekly', 1, 20)
+  const oldFirst = await feeds.list('weekly', 1, 20)
   const oldSecond = await feeds.list('weekly', 2, 20)
   revision = 1
-  await feeds.list('weekly', 1, 20, { refresh: true })
+  const first = await feeds.list('weekly', 1, 20, { refresh: true })
   const second = await feeds.list('weekly', 2, 20)
+  assert.equal(oldFirst.weeklyNumber, 400)
+  assert.equal(oldSecond.weeklyNumber, 400)
+  assert.equal(first.weeklyNumber, 401)
+  assert.equal(second.weeklyNumber, 401)
   assert.equal(second.cached, false)
   assert.notEqual(second.items[0]?.id, oldSecond.items[0]?.id)
   assert.equal(second.items[0]?.bvid, video(120).bvid)
+})
+
+test('old weekly pages and collections retain their issue when another cache scope refreshes', async () => {
+  let cookie: string | null = null
+  let latestNumber = 400
+  const requestedIssues: number[] = []
+  const feeds = new HttpFeedProvider(2_000, 600_000, async input => {
+    const url = new URL(String(input))
+    if (url.pathname.endsWith('/nav')) return jsonResponse(WBI_NAV)
+    if (url.pathname.endsWith('/series/list')) return jsonResponse({ code: 0, data: { list: [{ number: latestNumber }] } })
+    assert.equal(url.pathname, '/x/web-interface/popular/series/one')
+    const number = Number(url.searchParams.get('number'))
+    requestedIssues.push(number)
+    return jsonResponse({ code: 0, data: { list: Array.from({ length: 25 }, (_, i) => video(number * 100 + i)) } })
+  }, async () => cookie)
+
+  const oldFirst = await feeds.list('weekly', 1, 20)
+  latestNumber = 401
+  cookie = 'SESSDATA=unit-account'
+  const refreshed = await feeds.list('weekly', 1, 20, { refresh: true })
+  assert.equal(refreshed.weeklyNumber, 401)
+  assert.equal(refreshed.items[0]?.bvid, video(40100).bvid)
+
+  cookie = null
+  const cachedFirst = await feeds.list('weekly', 1, 20)
+  assert.equal(cachedFirst.cached, true)
+  assert.equal(cachedFirst.weeklyNumber, 400)
+  assert.equal(cachedFirst.items[0]?.bvid, video(40000).bvid)
+  assert.deepEqual(cachedFirst.items, oldFirst.items)
+
+  // A not-yet-requested page is sliced from the old collection, not the latest issue.
+  const second = await feeds.list('weekly', 2, 20)
+  assert.equal(second.cached, false)
+  assert.equal(second.weeklyNumber, 400)
+  assert.equal(second.items[0]?.bvid, video(40020).bvid)
+  assert.deepEqual(requestedIssues, [400, 401])
+})
+
+test('weekly issue directory uses upstream names, sorts and deduplicates real issues, and bounds labels', async () => {
+  let calls = 0
+  const feeds = new HttpFeedProvider(2_000, 600_000, async (input, init) => {
+    assert.equal(new URL(String(input)).pathname, '/x/web-interface/popular/series/list')
+    assert.equal(new Headers(init?.headers).has('cookie'), false)
+    calls += 1
+    return jsonResponse({ code: 0, data: { list: [
+      { number: 399, name: ' 第399期  11.13 - 11.19 ' },
+      { number: 401, name: 'x'.repeat(200) },
+      { number: 400 }, { number: 399, name: 'duplicate' },
+    ] } })
+  }, async () => 'SESSDATA=test-only')
+  const first = await feeds.listWeeklyIssues()
+  assert.deepEqual(first.issues, [
+    { number: 401, name: 'x'.repeat(120) },
+    { number: 400, name: '第 400 期' },
+    { number: 399, name: '第399期 11.13 - 11.19' },
+  ])
+  first.issues[0]!.name = 'mutation'
+  assert.equal((await feeds.listWeeklyIssues()).issues[0]?.name, 'x'.repeat(120))
+  assert.equal(calls, 1)
+  await feeds.listWeeklyIssues(true)
+  assert.equal(calls, 2)
+})
+
+test('empty weekly issue directory is explicit and cannot silently select a fabricated issue', async () => {
+  const feeds = new HttpFeedProvider(2_000, 600_000, async () => jsonResponse({ code: 0, data: { list: [] } }))
+  assert.deepEqual(await feeds.listWeeklyIssues(), { issues: [] })
+  await assert.rejects(feeds.list('weekly', 1, 20), /未返回.*期号/u)
+})
+
+test('weekly issue directory rejects invalid shapes, unsafe numbers, excessive lists and upstream failures', async () => {
+  for (const payload of [null, {}, { code: 0 }, { code: 0, data: { list: {} } },
+    ...[null, {}, { number: 0 }, { number: -1 }, { number: 1.2 }, { number: '400' }, { number: Number.MAX_SAFE_INTEGER + 1 }]
+      .map(entry => ({ code: 0, data: { list: [entry] } })),
+    { code: 0, data: { list: Array.from({ length: 2001 }, () => ({ number: 1 })) } },
+    { code: -352 }, { code: -101 },
+  ]) {
+    const feeds = new HttpFeedProvider(2_000, 600_000, async () => jsonResponse(payload))
+    await assert.rejects(feeds.listWeeklyIssues(), FeedServiceError)
+  }
+  for (const fetcher of [
+    async () => { throw new Error('offline') },
+    async () => new Response('down', { status: 503 }),
+    async () => new Response('not JSON'),
+  ]) {
+    const feeds = new HttpFeedProvider(2_000, 600_000, fetcher)
+    await assert.rejects(feeds.listWeeklyIssues(), FeedServiceError)
+  }
+  let calls = 0
+  const retried = new HttpFeedProvider(2_000, 600_000, async () => {
+    calls += 1
+    return jsonResponse(calls === 1 ? { code: -352 } : { code: 0, data: { list: [{ number: 400 }] } })
+  })
+  await assert.rejects(retried.listWeeklyIssues())
+  assert.equal((await retried.listWeeklyIssues()).issues[0]?.number, 400)
+  assert.equal(calls, 2)
+})
+
+test('explicit weekly issues bypass directory discovery and isolate issue, page, size and latest caches', async () => {
+  const calls: string[] = []
+  let revision = 0
+  let latest = 400
+  const feeds = new HttpFeedProvider(2_000, 600_000, async input => {
+    const url = new URL(String(input))
+    if (url.pathname.endsWith('/nav')) return jsonResponse(WBI_NAV)
+    if (url.pathname.endsWith('/series/list')) {
+      calls.push('issues')
+      return jsonResponse({ code: 0, data: { list: [{ number: latest }] } })
+    }
+    const number = Number(url.searchParams.get('number'))
+    calls.push(String(number))
+    return jsonResponse({ code: 0, data: { config: { number }, list: Array.from({ length: 25 }, (_, i) => video(number * 1000 + revision * 100 + i)) } })
+  })
+  const old = await feeds.list('weekly', 1, 20, { weeklyNumber: 399 })
+  assert.equal(old.weeklyNumber, 399)
+  assert.deepEqual(calls, ['399'])
+  const second = await feeds.list('weekly', 2, 20, { weeklyNumber: 399 })
+  assert.equal(second.items[0]?.bvid, video(399020).bvid)
+  assert.equal((await feeds.list('weekly', 2, 5, { weeklyNumber: 399 })).items[0]?.bvid, video(399005).bvid)
+  assert.deepEqual(calls, ['399'])
+  const recent = await feeds.list('weekly', 1, 20)
+  assert.equal(recent.weeklyNumber, 400)
+  await feeds.list('weekly', 1, 20, { weeklyNumber: 400 })
+  assert.deepEqual(calls, ['399', 'issues', '400', '400'])
+  revision = 1
+  const refreshed = await feeds.list('weekly', 1, 20, { weeklyNumber: 399, refresh: true })
+  assert.equal(refreshed.items[0]?.bvid, video(399100).bvid)
+  assert.equal((await feeds.list('weekly', 2, 20, { weeklyNumber: 399 })).items[0]?.bvid, video(399120).bvid)
+  assert.equal((await feeds.list('weekly', 1, 20, { weeklyNumber: 400 })).cached, true)
+  assert.deepEqual((await feeds.list('weekly', 1, 20)).items, recent.items)
+  latest = 401
+  assert.equal((await feeds.list('weekly', 1, 20, { refresh: true })).weeklyNumber, 401)
+  assert.equal((await feeds.list('weekly', 1, 20, { weeklyNumber: 399 })).cached, true)
+  assert.equal((await feeds.list('weekly', 1, 20, { weeklyNumber: 400 })).cached, true)
+  assert.deepEqual(calls, ['399', 'issues', '400', '400', '399', 'issues', '401'])
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+test('refresh supersedes in-flight weekly pages without stale collection or page cache writes', async () => {
+  const blocked = deferred<Response>()
+  const entered = deferred<void>()
+  let calls = 0
+  const feeds = new HttpFeedProvider(2_000, 600_000, async input => {
+    if (String(input).includes('/nav')) return jsonResponse(WBI_NAV)
+    calls += 1
+    if (calls === 1) { entered.resolve(); return blocked.promise }
+    return jsonResponse({ code: 0, data: { config: { number: 399 }, list: Array.from({ length: 25 }, (_, i) => video(i + 100)) } })
+  })
+  const oldFirst = feeds.list('weekly', 1, 20, { weeklyNumber: 399 })
+  const oldSecond = feeds.list('weekly', 2, 20, { weeklyNumber: 399 })
+  await entered.promise
+  const refreshed = await feeds.list('weekly', 1, 20, { weeklyNumber: 399, refresh: true })
+  assert.equal(refreshed.items[0]?.bvid, video(100).bvid)
+  blocked.resolve(jsonResponse({ code: 0, data: { list: Array.from({ length: 25 }, (_, i) => video(i)) } }))
+  assert.equal((await oldFirst).items[0]?.bvid, video(0).bvid)
+  assert.equal((await oldSecond).items[0]?.bvid, video(20).bvid)
+  assert.equal((await feeds.list('weekly', 1, 20, { weeklyNumber: 399 })).items[0]?.bvid, video(100).bvid)
+  assert.equal((await feeds.list('weekly', 2, 20, { weeklyNumber: 399 })).items[0]?.bvid, video(120).bvid)
+  assert.equal(calls, 2)
+})
+
+test('latest issue discovery refresh cannot be overwritten by a late older directory response', async () => {
+  const blocked = deferred<Response>()
+  const entered = deferred<void>()
+  let listCalls = 0
+  const feeds = new HttpFeedProvider(2_000, 600_000, async input => {
+    const url = new URL(String(input))
+    if (url.pathname.endsWith('/nav')) return jsonResponse(WBI_NAV)
+    if (url.pathname.endsWith('/series/list')) {
+      listCalls += 1
+      if (listCalls === 1) { entered.resolve(); return blocked.promise }
+      return jsonResponse({ code: 0, data: { list: [{ number: 401 }] } })
+    }
+    const number = Number(url.searchParams.get('number'))
+    return jsonResponse({ code: 0, data: { config: { number }, list: [video(number)] } })
+  })
+  const old = feeds.list('weekly', 1, 20)
+  await entered.promise
+  const directory = feeds.listWeeklyIssues()
+  assert.equal((await feeds.list('weekly', 1, 20, { refresh: true })).weeklyNumber, 401)
+  blocked.resolve(jsonResponse({ code: 0, data: { list: [{ number: 400 }] } }))
+  assert.equal((await old).weeklyNumber, 400)
+  assert.equal((await directory).issues[0]?.number, 400)
+  assert.equal((await feeds.listWeeklyIssues()).issues[0]?.number, 401)
+  assert.equal((await feeds.list('weekly', 1, 20)).weeklyNumber, 401)
+  assert.equal(listCalls, 2)
+})
+
+test('explicit weekly in-flight requests isolate accounts and issue numbers', async () => {
+  let cookie = 'SESSDATA=first'
+  const entered = deferred<void>()
+  const blocked = deferred<Response>()
+  const calls: string[] = []
+  const feeds = new HttpFeedProvider(2_000, 600_000, async (input, init) => {
+    const url = new URL(String(input))
+    if (url.pathname.endsWith('/nav')) return jsonResponse(WBI_NAV)
+    const identity = new Headers(init?.headers).get('cookie')
+    const number = url.searchParams.get('number')
+    calls.push(`${identity}:${number}`)
+    if (identity === 'SESSDATA=first' && number === '399') { entered.resolve(); return blocked.promise }
+    return jsonResponse({ code: 0, data: { list: [video(Number(number))] } })
+  }, async () => cookie)
+  const first = feeds.list('weekly', 1, 20, { weeklyNumber: 399 })
+  await entered.promise
+  await feeds.list('weekly', 1, 20, { weeklyNumber: 400 })
+  cookie = 'SESSDATA=second'
+  await feeds.list('weekly', 1, 20, { weeklyNumber: 399, refresh: true })
+  blocked.resolve(jsonResponse({ code: 0, data: { list: [video(1)] } }))
+  await first
+  assert.equal((await feeds.list('weekly', 1, 20, { weeklyNumber: 399 })).items[0]?.bvid, video(399).bvid)
+  cookie = 'SESSDATA=first'
+  assert.equal((await feeds.list('weekly', 1, 20, { weeklyNumber: 399 })).items[0]?.bvid, video(1).bvid)
+  assert.deepEqual(calls, ['SESSDATA=first:399', 'SESSDATA=first:400', 'SESSDATA=second:399'])
+})
+
+test('weekly issue mismatches and invalid collections fail and are not cached', async () => {
+  for (const data of [{ config: { number: 400 }, list: [video(1)] }, { config: { number: '399' }, list: [] }, {}, { list: {} }]) {
+    let calls = 0
+    const feeds = new HttpFeedProvider(2_000, 600_000, async input => {
+      if (String(input).includes('/nav')) return jsonResponse(WBI_NAV)
+      calls += 1
+      return jsonResponse({ code: 0, data: calls === 1 ? data : { config: { number: 399 }, list: [] } })
+    })
+    await assert.rejects(feeds.list('weekly', 1, 20, { weeklyNumber: 399 }), FeedServiceError)
+    assert.equal((await feeds.list('weekly', 1, 20, { weeklyNumber: 399 })).weeklyNumber, 399)
+    assert.equal(calls, 2)
+  }
+})
+
+test('weekly HTTP contract uses Bearer auth and forwards selected issue and refresh', async () => {
+  const feeds: FeedProvider = {
+    enabled: true,
+    async listWeeklyIssues(refresh) {
+      return { issues: [{ number: refresh ? 401 : 400, name: '第400期 11.20 - 11.26' }] }
+    },
+    async list(source, page, size, options) {
+      assert.equal(options?.weeklyNumber, 399)
+      assert.equal(options?.refresh, true)
+      return { source, page, size, weeklyNumber: 399, items: [], hasMore: false, cached: false, retrievedAt: '' }
+    },
+  }
+  await withServer(async baseUrl => {
+    const path = `${baseUrl}/v1/feeds/weekly/issues`
+    assert.equal((await fetch(path)).status, 401)
+    assert.equal((await fetch(`${path}?token=${config.token}`)).status, 401)
+    const crypto = await import('node:crypto')
+    const session = crypto.createHash('sha256').update(`bongostock-watchlist:${config.token}`).digest('hex')
+    assert.equal((await fetch(path, { headers: { Cookie: `bs_session=${session}` } })).status, 401)
+    const issues = await fetch(path, { headers: auth() })
+    assert.equal(issues.status, 200)
+    assert.equal(issues.headers.get('cache-control'), 'no-store')
+    assert.deepEqual(await issues.json(), { issues: [{ number: 400, name: '第400期 11.20 - 11.26' }] })
+    assert.equal((await (await fetch(`${path}?refresh=1`, { headers: auth() })).json() as { issues: Array<{ number: number }> }).issues[0]?.number, 401)
+    for (const query of ['refresh=bad', 'refresh=1&refresh=0', 'weeklyNumber=399']) {
+      assert.equal((await fetch(`${path}?${query}`, { headers: auth() })).status, 400)
+    }
+    const page = await fetch(`${baseUrl}/v1/feeds?source=weekly&weeklyNumber=399&refresh=1`, { headers: auth() })
+    assert.equal(page.status, 200)
+    assert.equal((await page.json() as { weeklyNumber: number }).weeklyNumber, 399)
+  }, { feeds })
+  await withServer(async baseUrl => {
+    assert.equal((await fetch(`${baseUrl}/v1/feeds/weekly/issues`, { headers: auth() })).status, 501)
+  })
+})
+
+test('weekly HTTP rejects malformed, duplicate and non-weekly issue selectors before fetching', async () => {
+  const feeds: FeedProvider = { enabled: true, async list() { throw new Error('must not fetch') } }
+  await withServer(async baseUrl => {
+    for (const value of ['', '0', '-1', '1.5', '1e2', '0x10', '01', ' 1', 'NaN', '9007199254740992', '99999999999999999']) {
+      assert.equal((await fetch(`${baseUrl}/v1/feeds?source=weekly&weeklyNumber=${encodeURIComponent(value)}`, { headers: auth() })).status, 400, value)
+    }
+    for (const source of ['bili', 'v2ex', 'rank', 'rcmd', 'dynamic']) {
+      assert.equal((await fetch(`${baseUrl}/v1/feeds?source=${source}&weeklyNumber=399`, { headers: auth() })).status, 400)
+    }
+    assert.equal((await fetch(`${baseUrl}/v1/feeds?source=weekly&weeklyNumber=399&weeklyNumber=400`, { headers: auth() })).status, 400)
+  }, { feeds })
+})
+
+test('weekly HTTP surfaces upstream failures instead of a success-shaped empty directory', async () => {
+  const feeds = new HttpFeedProvider(2_000, 600_000, async () => jsonResponse({ code: -352 }))
+  await withServer(async baseUrl => {
+    const response = await fetch(`${baseUrl}/v1/feeds/weekly/issues`, { headers: auth() })
+    assert.equal(response.status, 502)
+    assert.match((await response.json() as { error: string }).error, /-352/u)
+  }, { feeds })
 })
 
 test('rank fallback is explicitly labelled instead of claiming popular videos are rankings', async () => {
@@ -364,6 +664,7 @@ test('rank fallback is explicitly labelled instead of claiming popular videos ar
   const page = await feeds.list('rank', 1, 20)
   assert.equal(page.source, 'rank')
   assert.equal(page.fallbackSource, 'bili')
+  assert.equal(page.weeklyNumber, undefined)
   assert.match(page.notice ?? '', /当前显示热门/u)
   assert.equal(page.items[0]?.source, 'bili')
 })

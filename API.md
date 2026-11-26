@@ -163,7 +163,8 @@ GET /v1/feeds?source=bili&page=1&size=20
 | `page` | 1～50，默认 1；V2EX 无分页；关注视频还需传游标 |
 | `size` | 1～50，默认 20；上游可能返回不足此数量，是否继续以 `hasMore` 为准 |
 | `cursor` | 上一页响应的 `nextCursor`，关注视频加载下一页时原样传回；最长 512 字符 |
-| `refresh` | `1` 表示跳过缓存，清除当前来源的分页缓存并重新请求 |
+| `weeklyNumber` | 仅 `source=weekly`：指定每周必看期号，十进制安全正整数（1～9007199254740991）；省略时取最新一期。空值、重复、前导零、小数或用于其他来源均返回 `400` |
+| `refresh` | `1` 表示跳过缓存并重新请求；每周必看只清除当前账号、当前期号选择的集合与分页缓存，省略期号时重新查询最新一期 |
 
 ```json
 {
@@ -193,9 +194,28 @@ GET /v1/feeds?source=bili&page=1&size=20
 
 `cover` 指向本网关，客户端拼上自己的 baseUrl 即可，不需要知道上游域名。V2EX 条目没有 `cover` / `bvid` / `cid`，且 `hasMore` 恒为 `false`（该接口一次固定给 10 条，没有翻页概念）。
 
-列表缓存 10 分钟，可用 `BONGOSTOCK_FEED_CACHE_MS` 调整。推荐和关注缓存按登录凭据隔离。刷新会清除该来源的已缓存分页。
+列表缓存 10 分钟，可用 `BONGOSTOCK_FEED_CACHE_MS` 调整，按登录凭据隔离。每周必看的指定期号、默认最新一期使用独立缓存；同一期的不同分页共用完整集合，刷新会清除该选择下的全部分页，不影响其他期或其他账号。并发分页共用在途集合请求，刷新前的迟到结果不能覆盖刷新后的缓存。其他来源刷新清除该来源的分页缓存。
 
-关注的响应可能包含 `nextCursor`；下一次请求同时传 `page=2&cursor=<nextCursor>`，之后依次递增 `page` 并更新游标。每周必看和排行对完整集合分页。`rank` 上游失败时回退热门，返回 `fallbackSource: "bili"` 和 `notice`；客户端应展示该提示，不能把回退内容当成真实排行榜。`cid` 可缺省，播放时由网关查询。
+关注的响应可能包含 `nextCursor`；下一次请求同时传 `page=2&cursor=<nextCursor>`，之后依次递增 `page` 并更新游标。每周必看和排行对完整集合分页。每周必看响应提供可选字段 `weeklyNumber`（正整数），表示当前返回视频集合的实际期号；分页和缓存响应保留该集合的期号，重新获取新一期视频后随新集合更新。其他来源不提供此字段，旧版网关也可能缺省，客户端不应自行推算期号。`rank` 上游失败时回退热门，返回 `fallbackSource: "bili"` 和 `notice`；客户端应展示该提示，不能把回退内容当成真实排行榜。`cid` 可缺省，播放时由网关查询。
+
+### `GET /v1/feeds/weekly/issues`
+
+返回上游实际提供的每周必看期数，不推算或补齐期号；按期号降序排列、去重。仅接受 Bearer 鉴权，不接受媒体 query token 或自选管理 Cookie。
+
+```json
+{
+  "issues": [
+    { "number": 400, "name": "2026第47期 11.20 - 11.26" },
+    { "number": 399, "name": "2026第46期 11.13 - 11.19" }
+  ]
+}
+```
+
+`number` 为安全正整数；`name` 保留上游名称及其日期、合并空白并限制为 120 字符，名称缺省时为「第 N 期」。上游列表最多接受 2000 项，格式错误或非法期号返回 `502`；合法空列表返回 `{ "issues": [] }`，此时不指定期号的视频请求返回 `502`，不会伪造最新一期。
+
+目录是公开元数据，上游请求不携带账号 Cookie，缓存 12 小时。可传 `refresh=1` 强制更新目录（`refresh=0` 或省略使用缓存）；未知或重复参数、非法 `refresh` 返回 `400`。刷新目录不替换已缓存的视频集合。目录与视频请求仍使用网关现有超时、限流和上游错误处理，未配置期数服务返回 `501`。
+
+选择期数后请求 `/v1/feeds?source=weekly&weeklyNumber=399&page=1&size=20`，后续分页带相同 `weeklyNumber`；选中期刷新继续带该期号并加 `refresh=1`。指定期数直接请求该期视频，无需先请求目录，不会在该期不可用时偷偷回退最新一期。视频响应的 `weeklyNumber` 绑定本次集合，上游若提供不同的 `config.number` 则返回 `502`。不指定期数的旧客户端保留默认最新一期行为；最新一期集合仍有效时，不因其他账号或目录刷新而改标期号。
 
 ### B 站账号
 
@@ -266,6 +286,56 @@ GET /v1/feeds?source=bili&page=1&size=20
 - nav、历史和心跳请求均设有限时，包含响应体 JSON 读取。Cookie / CSRF 只保留在网关，响应和请求日志不包含这些凭据。
 
 历史与进度接口的错误体均为 `{ "error": "..." }`：`400` 参数错误，`401` 仅表示网关 Bearer 错误，`403` 表示 B 站未登录、登录过期或 CSRF 缺失/失效，`409` 表示账号或代际不匹配、请求中会话变化，`413` 表示正文过大，`501` 表示服务未启用，`502` 表示上游网络、HTTP、JSON 或其他业务错误（包括上游 HTTP 401）。这两条接口使用社区记录的网页 API，不是官方稳定开放接口；mock 测试不代表真实账号跨设备同步已验收。不提供历史删除或批量导入旧记录。
+
+### `GET /v1/bili/favorites/folders?mid=123&revision=...`
+
+只读列出当前登录账号**自己创建**的收藏夹，包括当前 Cookie 可读的私密夹，不包含订阅他人的收藏夹。必须携带最近一次 `/v1/bili/status` 的 `mid` / `revision`，仅接受 Bearer，不接受媒体 query token 或自选管理 Cookie；成功与错误响应均为 `Cache-Control: no-store`。
+
+```json
+{
+  "mid": "123",
+  "revision": "opaque-session-generation",
+  "folders": [{ "id": "987123", "title": "收藏夹", "mediaCount": 20, "isPrivate": true }]
+}
+```
+
+仅允许 `mid`、`revision` 两个查询参数，未知、重复或缺失参数返回 `400`。`id` 是完整收藏夹 ID（上游 `id`，不是 `fid`），始终以字符串返回；`mediaCount` 是上游资源总数，包含可能无法展示的失效资源或非视频，不等于可播放视频数。
+
+### `GET /v1/bili/favorites/videos?mid=123&revision=...&folderId=987123&page=1`
+
+只读获取指定收藏夹中的普通视频。仅允许 `mid`、`revision`、`folderId`、`page`；前三者必填，`page` 默认 `1`。`folderId` 为最多 20 位、无前导零的正整数十进制字符串，`page` 为 `1`～`50` 的十进制整数，不接受空值、小数、指数写法、未知或重复参数。鉴权、身份绑定及缓存策略与收藏夹接口相同。
+
+```json
+{
+  "mid": "123",
+  "revision": "opaque-session-generation",
+  "folderId": "987123",
+  "page": 1,
+  "items": [{
+    "id": "favorites:BV1xx411c7mD",
+    "source": "favorites",
+    "bvid": "BV1xx411c7mD",
+    "title": "收藏视频",
+    "url": "https://www.bilibili.com/video/BV1xx411c7mD",
+    "author": "作者",
+    "stat": "1.2万播放",
+    "durationSec": 200,
+    "cover": "/v1/media/cover?bvid=BV1xx411c7mD"
+  }],
+  "hasMore": true
+}
+```
+
+- 每次资源查询（包括后续页）都先用同一份身份快照重新读取当前账号的收藏夹列表并校验归属；不允许指定其他账号的收藏夹，也不缓存账号收藏列表。资源响应的收藏夹 ID 和创建者还会再次校验。
+- 仅返回上游 `type=2`、有效 `bvid` / `bv_id` 的普通视频。过滤 `attr=9/1` 的失效资源、非视频、无效条目和页内重复视频，发生过滤时返回 `notice`，客户端应展示。`id` 固定为 `favorites:<bvid>`，同一视频跨收藏夹保持稳定。
+- `author` / `stat` / `durationSec` 无有效数据时省略。`cid` 只有上游提供有效值时才返回，不为列表逐条补查；播放时使用现有媒体接口解析。封面只返回网关相对路径，上游封面交给 `mediaProvider.rememberCover`，不会把上游封面 URL 返回给客户端。
+- 上游固定每页 `20` 条资源，按收藏时间排序。`hasMore` 依据上游 `has_more`，不以过滤后的数量判断结束；`items=[]` 且 `hasMore=true` 时仍可继续翻页。第 `50` 页若上游仍有更多，返回 `hasMore=false`，同时 `notice` 明确说明“仅加载前 1000 条收藏资源，尚有更多内容”，不能据此显示“全部已加载”。
+- `data.list=null` 仅在收藏夹 `count=0` 时按空列表处理；`data.medias=null` 仅在资源响应的 `info.media_count=0` 且 `has_more=false` 时按空夹处理。其他缺失、隐藏或畸形数据返回 `502`，不冒充空收藏。
+- 上游路径为 `/x/v3/fav/folder/created/list-all?up_mid=<verified-mid>&type=2` 和 `/x/v3/fav/resource/list?media_id=<folder-id>&pn=<page>&ps=20&order=mtime&type=0`。两步使用 `auth.capture(mid, revision)` 捕获的同一 Cookie；成功与失败都检查会话代际，换号后的迟到响应返回 `409`。每次上游请求（含 JSON 读取）均有限时。
+
+错误体为 `{ "error": "..." }`：`400` 参数无效；`401` 网关 Bearer 缺失/错误；`403` B 站未登录、登录失效，或指定收藏夹不属于当前账号/已不可用；`409` 身份或代际不匹配、请求期间会话变化；`501` 收藏服务未注入；`502` 上游网络、超时、HTTP、JSON、畸形数据或其他业务错误。上游 HTTP 401 仍视为 `502`，不与网关鉴权混淆。响应不回传 Cookie 或上游原始错误消息。
+
+此功能不创建、删除收藏夹，也不添加、取消收藏。接口依据社区记录的网页 API（[收藏夹信息](https://github.com/bilibili-plugins/bilibili-api-collect/blob/master/docs/fav/info.md)、[收藏内容列表](https://github.com/bilibili-plugins/bilibili-api-collect/blob/master/docs/fav/list.md)），不是官方稳定开放接口；本地 mock 测试不代表真实账号收藏、私密夹或播放已验收。
 
 ### `GET /v1/bili/parts?bvid=BV1rg1FzvEiP`
 
@@ -440,12 +510,12 @@ token 只在这一次请求的地址里出现，跳转后地址栏和浏览器�
 | --- | --- |
 | 400 | JSON、代码、周期或参数无效（含自选分组/股票校验失败、restore 缺少有效 updatedAt） |
 | 401 | Bearer Token 缺失或错误 |
-| 403 | 账号历史/进度接口的 B 站登录或 CSRF 凭据失效 |
+| 403 | 账号历史/进度/收藏接口的 B 站登录或 CSRF 凭据失效；收藏夹不属于当前账号或已不可用 |
 | 404 | 路径不存在、自选分组不存在或 restore 快照不存在 |
 | 405 | HTTP 方法不支持 |
 | 409 | 自选同步版本冲突；关注接口未登录；B 站身份/会话代际或二维码已变化 |
 | 413 | 请求正文超过上限（进度接口 4 KiB，其余默认 64 KiB） |
 | 429 | 超过每客户端每分钟请求限制 |
-| 501 | 资讯服务未配置 / 自选服务未启用 / 信息流或媒体服务未启用 |
+| 501 | 资讯服务未配置 / 自选服务未启用 / 信息流、媒体或 B 站账号服务未启用 |
 | 502 | 上游行情源不可用或返回无效数据 |
 | 504 | 资讯上游请求超时 |

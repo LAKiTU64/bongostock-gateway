@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 
 import { TtlCache } from '../cache.js'
-import type { FeedItem, FeedListOptions, FeedPage, FeedProvider, FeedSource } from '../types.js'
+import type { FeedItem, FeedListOptions, FeedPage, FeedProvider, FeedSource, WeeklyIssue, WeeklyIssues } from '../types.js'
+import { parseWeeklyNumber } from '../validation.js'
 
 const BILI_POPULAR_URL = 'https://api.bilibili.com/x/web-interface/popular'
 const BILI_NAV_URL = 'https://api.bilibili.com/x/web-interface/nav'
@@ -71,6 +72,7 @@ interface FeedChunk {
   items: FeedItem[]
   hasMore: boolean
   nextCursor?: string | undefined
+  weeklyNumber?: number | undefined
   notice?: string | undefined
   fallbackSource?: FeedSource | undefined
 }
@@ -108,8 +110,9 @@ export class HttpFeedProvider implements FeedProvider {
   private readonly coverListeners: Array<(bvid: string, coverUrl: string) => void> = []
   private wbiMixin: string | null = null
   private wbiMixinExpiresAt = 0
-  private weeklyNumber: number | null = null
-  private weeklyNumberExpiresAt = 0
+  private readonly weeklyIssues = new TtlCache<WeeklyIssues>()
+  private weeklyIssuesInflight: Promise<WeeklyIssues> | undefined
+  private readonly weeklyInflight = new Map<string, Promise<Collection>>()
 
   constructor(
     private readonly timeoutMs: number,
@@ -124,8 +127,10 @@ export class HttpFeedProvider implements FeedProvider {
 
   async list(source: FeedSource, page: number, size: number, options: FeedListOptions = {}): Promise<FeedPage> {
     // 登录、退出或换账号后不能复用上一种登录状态的推荐与关注缓存。
+    const weeklyNumber = parseWeeklyNumber(options.weeklyNumber, source)
     const cookie = await this.cookieProvider()
     const scope = createHash('sha256').update(cookie ?? '').digest('hex').slice(0, 16)
+    if (source === 'weekly') return this.listWeekly(page, size, { ...options, weeklyNumber }, cookie, scope)
     const collectionKey = `${scope}:${source}`
     const key = `${collectionKey}:${page}:${size}:${options.cursor ?? ''}`
     const cached = options.refresh ? undefined : this.cache.get(key)
@@ -148,19 +153,16 @@ export class HttpFeedProvider implements FeedProvider {
     return result
   }
 
-  private async fetchItems(source: FeedSource, page: number, size: number, options: FeedListOptions, cookie: string | null, collectionKey: string): Promise<FeedChunk> {
+  private async fetchItems(source: Exclude<FeedSource, 'weekly'>, page: number, size: number, options: FeedListOptions, cookie: string | null, collectionKey: string): Promise<FeedChunk> {
     switch (source) {
       case 'bili': return this.fetchBili(page, size, cookie)
       case 'v2ex': return { items: await this.fetchV2ex(size), hasMore: false }
       case 'rcmd': return this.fetchRcmd(page, size, cookie)
       case 'dynamic': return this.fetchDynamic(options.cursor, cookie)
-      case 'weekly':
       case 'rank': {
         let collection = this.collections.get(collectionKey)
         if (!collection) {
-          collection = source === 'weekly'
-            ? { items: await this.fetchWeekly(cookie, options.refresh === true) }
-            : await this.fetchRank(cookie)
+          collection = await this.fetchRank(cookie)
           this.collections.set(collectionKey, collection, this.cacheMs)
         }
         const start = (page - 1) * size
@@ -218,25 +220,95 @@ export class HttpFeedProvider implements FeedProvider {
     return { items: this.normalizeList(list, 'rcmd'), hasMore: payload.data?.no_more !== true && list.length > 0 }
   }
 
-  private async fetchWeekly(cookie: string | null, refresh: boolean): Promise<FeedItem[]> {
-    const number = await this.latestWeeklyNumber(refresh)
-    const url = await this.signedBiliUrl(BILI_WEEKLY_URL, { number: String(number) })
-    const payload = await this.requestJson(url, cookie) as BiliListPayload
-    this.checkPayload(payload, 'B站每周必看')
-    return this.normalizeList(payload.data?.list ?? [], 'weekly')
+  private async listWeekly(page: number, size: number, options: FeedListOptions, cookie: string | null, scope: string): Promise<FeedPage> {
+    // 最新集合和指定期数独立缓存；刷新一期不会清掉其他期或其他账号。
+    const collectionKey = `${scope}:weekly:${options.weeklyNumber ?? 'latest'}`
+    const key = `${collectionKey}:${page}:${size}:${options.cursor ?? ''}`
+    if (options.refresh) {
+      this.cache.deletePrefix(`${collectionKey}:`)
+      this.collections.delete(collectionKey)
+    } else {
+      const cached = this.cache.get(key)
+      if (cached) return { ...cached, cached: true }
+    }
+    let collection = this.collections.get(collectionKey)
+    if (!collection) {
+      let pending = options.refresh ? undefined : this.weeklyInflight.get(collectionKey)
+      if (!pending) {
+        pending = this.fetchWeekly(cookie, options.weeklyNumber, options.refresh === true).then(value => {
+          // refresh 可替换在途请求；旧结果仍返回原调用者，但不能覆盖新缓存。
+          if (this.weeklyInflight.get(collectionKey) === pending) this.collections.set(collectionKey, value, this.cacheMs)
+          return value
+        }).finally(() => {
+          if (this.weeklyInflight.get(collectionKey) === pending) this.weeklyInflight.delete(collectionKey)
+        })
+        this.weeklyInflight.set(collectionKey, pending)
+      }
+      collection = await pending
+    }
+    const start = (page - 1) * size
+    const result: FeedPage = {
+      ...collection,
+      items: collection.items.slice(start, start + size),
+      hasMore: start + size < collection.items.length,
+      source: 'weekly', page, size, cached: false, retrievedAt: new Date().toISOString(),
+    }
+    if (this.collections.get(collectionKey) === collection) this.cache.set(key, result, this.cacheMs)
+    return result
   }
 
-  private async latestWeeklyNumber(refresh: boolean): Promise<number> {
-    if (!refresh && this.weeklyNumber && Date.now() < this.weeklyNumberExpiresAt) return this.weeklyNumber
-    const payload = await this.requestJson(new URL(BILI_WEEKLY_SERIES_URL)) as {
-      code?: number, message?: unknown, data?: { list?: Array<{ number?: unknown }> }
+  private async fetchWeekly(cookie: string | null, selectedNumber: number | undefined, refresh: boolean): Promise<Collection> {
+    const number = selectedNumber ?? (await this.listWeeklyIssues(refresh)).issues[0]?.number
+    if (!number) throw new FeedServiceError('B站未返回每周必看期号')
+    const url = await this.signedBiliUrl(BILI_WEEKLY_URL, { number: String(number) })
+    const payload = await this.requestJson(url, cookie) as BiliListPayload & { data?: { config?: { number?: unknown } } }
+    if (!payload || typeof payload !== 'object') throw new FeedServiceError('B站每周必看返回格式不符合预期')
+    this.checkPayload(payload, 'B站每周必看')
+    if (!Array.isArray(payload.data?.list)) throw new FeedServiceError('B站每周必看返回格式不符合预期')
+    const actualNumber = payload.data?.config?.number
+    if (actualNumber !== undefined && actualNumber !== number) throw new FeedServiceError('B站每周必看返回的期号与请求不一致')
+    return { items: this.normalizeList(payload.data.list, 'weekly'), weeklyNumber: number }
+  }
+
+  async listWeeklyIssues(refresh = false): Promise<WeeklyIssues> {
+    if (refresh) this.weeklyIssues.delete('all')
+    else {
+      const cached = this.weeklyIssues.get('all')
+      if (cached) return structuredClone(cached)
     }
-    this.checkPayload(payload, 'B站每周必看期号')
-    const number = Number(payload.data?.list?.[0]?.number)
-    if (!Number.isSafeInteger(number) || number <= 0) throw new FeedServiceError('B站未返回每周必看期号')
-    this.weeklyNumber = number
-    this.weeklyNumberExpiresAt = Date.now() + 12 * 3_600_000
-    return number
+    let pending = refresh ? undefined : this.weeklyIssuesInflight
+    if (!pending) {
+      pending = this.fetchWeeklyIssues().then(value => {
+        if (this.weeklyIssuesInflight === pending) this.weeklyIssues.set('all', value, 12 * 3_600_000)
+        return value
+      }).finally(() => {
+        if (this.weeklyIssuesInflight === pending) this.weeklyIssuesInflight = undefined
+      })
+      this.weeklyIssuesInflight = pending
+    }
+    return structuredClone(await pending)
+  }
+
+  private async fetchWeeklyIssues(): Promise<WeeklyIssues> {
+    // 期数目录为公开元数据，不携带账号 Cookie，沿用原有最新期号的 12 小时缓存。
+    const payload = await this.requestJson(new URL(BILI_WEEKLY_SERIES_URL)) as {
+      code?: number, message?: unknown, data?: { list?: unknown }
+    }
+    if (!payload || typeof payload !== 'object') throw new FeedServiceError('B站每周必看期数返回格式不符合预期')
+    this.checkPayload(payload, 'B站每周必看期数')
+    const list = payload.data?.list
+    if (!Array.isArray(list) || list.length > 2000) throw new FeedServiceError('B站每周必看期数列表格式或长度不符合预期')
+    const issues = new Map<number, WeeklyIssue>()
+    for (const entry of list) {
+      if (!entry || typeof entry !== 'object' || !Number.isSafeInteger(entry.number) || entry.number <= 0) {
+        throw new FeedServiceError('B站每周必看期数包含无效期号')
+      }
+      if (!issues.has(entry.number)) {
+        const name = typeof entry.name === 'string' ? text(entry.name, 120) : ''
+        issues.set(entry.number, { number: entry.number, name: name || `第 ${entry.number} 期` })
+      }
+    }
+    return { issues: [...issues.values()].sort((a, b) => b.number - a.number) }
   }
 
   private async fetchRank(cookie: string | null): Promise<Collection> {

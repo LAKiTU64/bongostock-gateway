@@ -1,6 +1,7 @@
 import { loadConfig } from './config.js'
 import { BiliAuthService } from './providers/biliAuth.js'
 import { BiliHistoryService } from './providers/biliHistory.js'
+import { BiliFavoritesService } from './providers/biliFavorites.js'
 import { createFeedProvider, createMediaProvider, createNewsProvider, createProvider, createWatchlistStore } from './provider.js'
 import { createGatewayServer } from './server.js'
 
@@ -20,6 +21,10 @@ const server = createGatewayServer(
   mediaProvider,
   biliAuth,
   new BiliHistoryService(biliAuth, { timeoutMs: config.feedTimeoutMs }),
+  new BiliFavoritesService(biliAuth, {
+    timeoutMs: config.feedTimeoutMs,
+    rememberCover: (bvid, coverUrl) => mediaProvider.rememberCover(bvid, coverUrl),
+  }),
 )
 
 server.listen(config.port, config.host, () => {

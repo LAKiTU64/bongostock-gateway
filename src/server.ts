@@ -6,6 +6,7 @@ import type { GatewayConfig } from './config.js'
 import type { FeedProvider, MarketProvider, MediaProvider, MediaUpstream, NewsProvider } from './types.js'
 import type { BiliAuthService } from './providers/biliAuth.js'
 import type { BiliHistoryService } from './providers/biliHistory.js'
+import type { BiliFavoritesService } from './providers/biliFavorites.js'
 import {
   clientAddress,
   parseCodes,
@@ -14,12 +15,14 @@ import {
   parseAdjust,
   parseBvid,
   parseBiliHistoryQuery,
+  parseBiliFavoritesQuery,
   parseBiliProgress,
   parseCid,
   parseFeedCursor,
   parseFeedPage,
   parseFeedSize,
   parseFeedSource,
+  parseWeeklyNumber,
   parseMediaQuality,
   parseObject,
   parsePeriod,
@@ -162,6 +165,7 @@ export function createGatewayServer(
   mediaProvider?: MediaProvider,
   biliAuth?: BiliAuthService,
   biliHistory?: BiliHistoryService,
+  biliFavorites?: BiliFavoritesService,
 ): Server {
   const rateWindows = new Map<string, RateWindow>()
 
@@ -311,6 +315,26 @@ export function createGatewayServer(
         return
       }
 
+      if (path === '/v1/bili/favorites/folders' && method === 'GET') {
+        if (!biliFavorites) {
+          json(response, 501, { error: 'B站收藏服务未配置' })
+          return
+        }
+        const query = parseBiliFavoritesQuery(url.searchParams)
+        json(response, 200, await biliFavorites.listFolders(query.mid, query.revision))
+        return
+      }
+
+      if (path === '/v1/bili/favorites/videos' && method === 'GET') {
+        if (!biliFavorites) {
+          json(response, 501, { error: 'B站收藏服务未配置' })
+          return
+        }
+        const query = parseBiliFavoritesQuery(url.searchParams, true)
+        json(response, 200, await biliFavorites.listVideos(query.mid, query.revision, query.folderId, query.page))
+        return
+      }
+
       if (path === '/v1/bili/history' && method === 'GET') {
         if (!biliHistory) {
           json(response, 501, { error: 'B站历史服务未配置' })
@@ -334,17 +358,34 @@ export function createGatewayServer(
         return
       }
 
+      if (path === '/v1/feeds/weekly/issues' && method === 'GET') {
+        if (!feedProvider?.enabled || !feedProvider.listWeeklyIssues) {
+          json(response, 501, { error: '每周必看期数服务未配置' })
+          return
+        }
+        for (const key of url.searchParams.keys()) {
+          if (key !== 'refresh' || url.searchParams.getAll(key).length !== 1) throw new RequestValidationError('期数查询包含未知或重复参数')
+        }
+        const refresh = url.searchParams.get('refresh')
+        if (refresh !== null && refresh !== '0' && refresh !== '1') throw new RequestValidationError('refresh 只能是 0 或 1')
+        json(response, 200, await withinTimeout(feedProvider.listWeeklyIssues(refresh === '1'), config.feedTimeoutMs))
+        return
+      }
+
       if (path === '/v1/feeds' && method === 'GET') {
         if (!feedProvider?.enabled) {
           json(response, 501, { error: '信息流服务未配置' })
           return
         }
+        const source = parseFeedSource(url.searchParams.get('source'))
+        if (url.searchParams.getAll('weeklyNumber').length > 1) throw new RequestValidationError('weeklyNumber 不能重复')
+        const weeklyNumber = parseWeeklyNumber(url.searchParams.get('weeklyNumber'), source)
         const result = await withinTimeout(
           feedProvider.list(
-            parseFeedSource(url.searchParams.get('source')),
+            source,
             parseFeedPage(url.searchParams.get('page')),
             parseFeedSize(url.searchParams.get('size')),
-            { cursor: parseFeedCursor(url.searchParams.get('cursor')), refresh: url.searchParams.get('refresh') === '1' },
+            { cursor: parseFeedCursor(url.searchParams.get('cursor')), refresh: url.searchParams.get('refresh') === '1', weeklyNumber },
           ),
           config.feedTimeoutMs,
         )

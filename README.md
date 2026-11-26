@@ -47,8 +47,10 @@ B 站账号：
 
 - `GET /v1/bili/qrcode`、`GET /v1/bili/qrcode/poll`：生成二维码并查询扫码状态；
 - `GET /v1/bili/status`、`DELETE /v1/bili/session`：查询状态与退出本网关账号；
+- `GET /v1/bili/favorites/folders`、`GET /v1/bili/favorites/videos`：携带状态接口返回的 `mid` / `revision`，只读浏览自己创建的收藏夹和其中的普通视频，包括当前账号可读的私密夹；每页 20 条资源，最多 50 页，过滤失效/非视频资源与达到加载上限时会明确返回 `notice`；
+- 收藏列表不缓存，每页重新校验收藏夹归属；请求固定使用捕获的 Cookie，换号后的迟到成功或失败返回 `409`。收藏不提供增删操作，列表不逐条补查 `cid`，封面和播放继续使用现有网关媒体路径；
 - 扫码后登录凭据只保存在网关的 `BONGOSTOCK_BILI_SESSION_FILE`，默认 `/var/lib/bongostock-gateway/bili-session.json`，文件权限为 `600`，服务用户必须可写；
-- 同一网关共用一个 B 站账号。未登录可查看游客推荐、每周必看和排行；关注视频需要登录。账号登录状态过期后需重新扫码。
+- 同一网关共用一个 B 站账号。未登录可查看游客推荐、每周必看和排行；关注视频和账号收藏需要登录。账号登录状态过期后需重新扫码。收藏采用社区记录的网页 API，本地测试使用模拟上游，不代表真实账号或私密夹已验收。
 
 JSON `/v1/` 请求需要 `Authorization: Bearer <token>`；媒体接口另支持 query `token`，自选管理接口支持 `bs_session` Cookie。账号接口只接受 Bearer，不接受这两种替代方式。服务日志只记录方法、路径、状态码和耗时，不记录正文、查询参数或凭据。
 

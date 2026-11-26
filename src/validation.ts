@@ -144,6 +144,17 @@ export function parseFeedCursor(value: unknown): string | undefined {
   return cursor
 }
 
+export function parseWeeklyNumber(value: unknown, source: FeedSource): number | undefined {
+  if (value === null || value === undefined) return undefined
+  if (source !== 'weekly') throw new RequestValidationError('weeklyNumber 仅支持 weekly 来源')
+  if ((typeof value !== 'string' && typeof value !== 'number') || !/^[1-9]\d{0,15}$/u.test(String(value))) {
+    throw new RequestValidationError('weeklyNumber 必须是正整数十进制期号')
+  }
+  const number = Number(value)
+  if (!Number.isSafeInteger(number)) throw new RequestValidationError('weeklyNumber 必须是安全正整数')
+  return number
+}
+
 export function parseFeedPage(value: unknown) {
   const page = Number(value ?? 1)
   if (!Number.isInteger(page) || page < 1 || page > 50) throw new RequestValidationError('page 必须是 1～50 的整数')
@@ -203,6 +214,26 @@ export function parseBiliHistoryQuery(query: URLSearchParams): { mid: string, re
   const cursor = query.get('cursor')
   if (cursor !== null && (cursor.length === 0 || cursor.length > 1024)) throw new RequestValidationError('历史 cursor 长度不受支持')
   return { ...identity, ...(cursor !== null ? { cursor } : {}) }
+}
+
+export function parseBiliFavoriteFolderId(value: unknown): string {
+  if (typeof value !== 'string' || !validMid(value)) throw new RequestValidationError('folderId 必须是正整数十进制字符串（最多 20 位）')
+  return value
+}
+
+export function parseBiliFavoritesQuery(query: URLSearchParams, videos: true): { mid: string, revision: string, folderId: string, page: number }
+export function parseBiliFavoritesQuery(query: URLSearchParams, videos?: false): { mid: string, revision: string }
+export function parseBiliFavoritesQuery(query: URLSearchParams, videos = false) {
+  const allowed = videos ? ['mid', 'revision', 'folderId', 'page'] : ['mid', 'revision']
+  for (const key of query.keys()) {
+    if (!allowed.includes(key) || query.getAll(key).length !== 1) throw new RequestValidationError('收藏查询包含未知或重复参数')
+  }
+  const identity = parseBiliIdentity({ mid: query.get('mid'), revision: query.get('revision') })
+  if (!videos) return identity
+  const folderId = parseBiliFavoriteFolderId(query.get('folderId'))
+  const page = query.get('page') ?? '1'
+  if (!/^(?:[1-9]|[1-4][0-9]|50)$/u.test(page)) throw new RequestValidationError('page 必须是 1～50 的整数')
+  return { ...identity, folderId, page: Number(page) }
 }
 
 export function parseBiliProgress(value: unknown, nowMs = Date.now()): BiliProgressReport {

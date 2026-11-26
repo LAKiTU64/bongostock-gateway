@@ -61,17 +61,21 @@ export function renderWatchlistPage(): string {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); margin-bottom: 4px;
   }
-  .stock-list li[draggable="true"] { cursor: grab; }
-  .stock-list li.dragging { opacity: 0.4; border-style: dashed; }
-  .stock-list li.drag-over { border-color: var(--accent); background: var(--accent-soft); }
+  .drag-handle { display: inline-block; padding: 2px 8px; margin-right: 4px; cursor: grab; color: var(--muted); user-select: none; }
+  .drag-handle:hover { color: var(--accent); background: var(--accent-soft); border-radius: 4px; }
+  .stock-list li, .group-card, .drop-end { position: relative; }
+  .dragging { opacity: 0.4; }
+  .drop-before::before, .drop-after::after { content: ''; position: absolute; left: 0; right: 0; height: 3px; background: var(--accent); pointer-events: none; }
+  .drop-before::before { top: -4px; }
+  .drop-after::after { bottom: -4px; }
+  .drop-end, .stock-list li.drop-end { min-height: 14px; border: 1px dashed transparent; padding: 0 8px; color: transparent; font-size: 12px; }
+  .sorting .drop-end { border-color: var(--border); color: var(--muted); }
+  .drop-end.drop-before { color: var(--accent); background: var(--accent-soft); }
+  #operationMsg { margin-bottom: 10px; }
   .stock-code { font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 13px; }
   .stock-name { color: var(--muted); font-size: 13px; }
   .row-actions { display: flex; gap: 4px; align-items: center; flex-shrink: 0; }
   .row-actions button { padding: 2px 7px; font-size: 12px; }
-  .group-card { cursor: default; }
-  .group-card[draggable="true"] { cursor: grab; }
-  .group-card.dragging { opacity: 0.4; border-style: dashed; }
-  .group-card.drag-over { border-color: var(--accent); }
   .empty { color: var(--muted); font-size: 13px; padding: 6px 2px; }
   .hint-drag { color: var(--muted); font-size: 12px; margin-top: 8px; }
   .add-stock { margin-top: 10px; }
@@ -111,7 +115,8 @@ export function renderWatchlistPage(): string {
       <button id="addGroup" class="ghost">新建分组</button>
       <button id="refresh" class="ghost" style="margin-left:auto">刷新</button>
     </div>
-    <p class="hint-drag">拖动分组或股票可以调整顺序；顺序会同步到桌面客户端。</p>
+    <p class="msg" id="operationMsg" role="status" aria-live="polite"></p>
+    <p class="hint-drag">拖动 ⋮⋮ 手柄到蓝线位置调整顺序；股票只能在本组内排序。也可使用 ↑ ↓ 按钮，顺序会同步到桌面客户端。</p>
     <div id="groups"></div>
   </div>
 </div>
@@ -123,18 +128,29 @@ export function renderWatchlistPage(): string {
   var app = document.getElementById('app')
   var groupsEl = document.getElementById('groups')
   var msgEl = document.getElementById('authMsg')
+  var operationMsg = document.getElementById('operationMsg')
+  var confirmed = null
+  var orderQueue = []
+  var saving = false
+  var busy = false
+  var needsRefresh = false
 
   var saved = null
   try { saved = localStorage.getItem('bongostock.watchlist.token') } catch (e) { /* ignore */ }
-  if (saved) tokenInput.value = saved
+  if (saved) {
+    state.token = saved
+    tokenInput.value = saved
+  }
 
   function setMsg(text, ok) {
     msgEl.textContent = text || ''
     msgEl.className = 'msg ' + (ok ? 'ok' : 'err')
+    operationMsg.textContent = msgEl.textContent
+    operationMsg.className = msgEl.className
   }
 
   async function api(method, path, body) {
-    // 有 cookie 会话时不必再带 Authorization；两者都没有时服务端会回 401。
+    // Cookie sessions authorize watchlist routes only; search still needs a saved Bearer token.
     var headers = { 'Content-Type': 'application/json' }
     if (state.token) headers['Authorization'] = 'Bearer ' + state.token
 
@@ -148,26 +164,70 @@ export function renderWatchlistPage(): string {
     try { payload = JSON.parse(text) } catch (e) { /* non-json */ }
     if (!response.ok) {
       var message = (payload && payload.error) || ('HTTP ' + response.status)
-      throw new Error(message)
+      var error = new Error(message)
+      error.status = response.status
+      error.data = payload
+      throw error
     }
     return payload
   }
 
+  function copy(value) { return JSON.parse(JSON.stringify(value)) }
+
+  function checkedState(data) {
+    if (!data || !Array.isArray(data.groups) || !Number.isFinite(data.updatedAt) || !data.names) {
+      throw new Error('服务端返回了无效的自选数据')
+    }
+    return data
+  }
+
+  function canEdit(orderOnly) {
+    if (needsRefresh) { setMsg('数据尚未确认，请先刷新再操作', false); return false }
+    if (busy || (saving && !orderOnly)) { setMsg('正在保存或加载，请稍后再操作', true); return false }
+    return !!state.data
+  }
+
   async function load() {
+    if (busy || saving) { setMsg('正在保存或加载，请稍后再刷新', true); return }
+    busy = true
+    clearDrag()
     setMsg('加载中…', true)
     try {
-      var data = await api('GET', '/v1/watchlist')
-      state.data = data
+      state.data = checkedState(await api('GET', '/v1/watchlist'))
+      confirmed = copy(state.data)
+      needsRefresh = false
       render()
       setMsg('', true)
     } catch (error) {
-      setMsg('加载失败：' + error.message, false)
-      if (/401|unauthorized/.test(String(error.message))) state.data = null
-    }
+      needsRefresh = true
+      setMsg('加载失败：' + error.message + '；请刷新重试', false)
+    } finally { busy = false }
+  }
+
+  // Structural edits must not race a full-list order replacement or a refresh.
+  async function mutate(method, path, body) {
+    if (!canEdit(false)) return false
+    busy = true
+    clearDrag()
+    try {
+      state.data = checkedState(await api(method, path, body))
+      confirmed = copy(state.data)
+      render()
+      setMsg('已保存', true)
+      return true
+    } catch (error) {
+      // Structured 400 validation errors are returned before any write. Keep the
+      // user's input editable; uncertain outcomes still require a cloud refresh.
+      var rejected = error.status === 400 && error.data && typeof error.data.error === 'string' && error.data.error.length > 0
+      needsRefresh = !rejected
+      setMsg('操作失败：' + error.message + (rejected ? '' : '；请刷新确认云端数据'), false)
+      return false
+    } finally { busy = false }
   }
 
   function render() {
     if (!state.data) return
+    clearDrag()
     var groups = state.data.groups || []
     var names = state.data.names || {}
     var html = ''
@@ -175,8 +235,8 @@ export function renderWatchlistPage(): string {
       var group = groups[i]
       var first = i === 0
       var last = i === groups.length - 1
-      html += '<div class="card group-card" draggable="true" data-action="group-row" data-id="' + esc(group.id) + '" data-index="' + i + '">'
-      html += '<div class="group-head"><div><span class="group-name">' + esc(group.name) + '</span><span class="count">' + group.codes.length + ' 只</span></div>'
+      html += '<div class="card group-card" data-action="group-row" data-id="' + esc(group.id) + '">'
+      html += '<div class="group-head" data-drop="group" data-id="' + esc(group.id) + '"><div><span class="drag-handle" draggable="true" data-drag="group" title="拖动分组；也可使用右侧上下按钮" aria-label="拖动分组">⋮⋮</span><span class="group-name">' + esc(group.name) + '</span><span class="count">' + group.codes.length + ' 只</span></div>'
       html += '<div class="row-actions">'
       html += '<button class="ghost small" data-action="move-group" data-id="' + esc(group.id) + '" data-dir="-1"' + (first ? ' disabled' : '') + '>↑</button>'
       html += '<button class="ghost small" data-action="move-group" data-id="' + esc(group.id) + '" data-dir="1"' + (last ? ' disabled' : '') + '>↓</button>'
@@ -190,7 +250,7 @@ export function renderWatchlistPage(): string {
           var name = names[code]
           var codeFirst = j === 0
           var codeLast = j === group.codes.length - 1
-          html += '<li draggable="true" data-action="code-row" data-id="' + esc(group.id) + '" data-code="' + esc(code) + '" data-index="' + j + '"><div><span class="stock-code">' + esc(code) + '</span>'
+          html += '<li data-action="code-row" data-drop="code" data-id="' + esc(group.id) + '" data-code="' + esc(code) + '"><div><span class="drag-handle" draggable="true" data-drag="code" title="拖动股票；也可使用右侧上下按钮" aria-label="拖动股票">⋮⋮</span><span class="stock-code">' + esc(code) + '</span>'
           if (name) html += ' <span class="stock-name">' + esc(name) + '</span>'
           html += '</div><div class="row-actions">'
           html += '<button class="ghost small" data-action="move-code" data-id="' + esc(group.id) + '" data-code="' + esc(code) + '" data-dir="-1"' + (codeFirst ? ' disabled' : '') + '>↑</button>'
@@ -199,7 +259,7 @@ export function renderWatchlistPage(): string {
           html += '</div></li>'
         }
       }
-      html += '</ul>'
+      html += '<li class="drop-end" data-drop="code-end" data-id="' + esc(group.id) + '">放到本组末尾</li></ul>'
       html += '<div class="add-stock">'
       html += '<div class="row"><input type="text" data-action="code-input" data-id="' + esc(group.id) + '" placeholder="输入 6 位代码或名称，如 000001 / 平安 / SH600519" maxlength="32"><button class="ghost small" data-action="search-code" data-id="' + esc(group.id) + '">搜索</button></div>'
       html += '<div class="candidates" data-candidates="' + esc(group.id) + '"></div>'
@@ -209,8 +269,7 @@ export function renderWatchlistPage(): string {
     if (groups.length === 0) {
       html = '<div class="card empty">还没有分组，先在上方新建一个。</div>'
     }
-    groupsEl.innerHTML = html
-    bindDragDrop()
+    groupsEl.innerHTML = html + '<div class="drop-end" data-drop="group-end">放到所有分组末尾</div>'
   }
 
   function esc(value) {
@@ -220,68 +279,114 @@ export function renderWatchlistPage(): string {
   }
 
   var dragFrom = null
+  var dropMarker = null
 
-  function bindDragDrop() {
-    var rows = groupsEl.querySelectorAll('[data-action="group-row"], [data-action="code-row"]')
-    for (var i = 0; i < rows.length; i++) {
-      rows[i].addEventListener('dragstart', function (event) {
-        dragFrom = {
-          groupId: this.getAttribute('data-id'),
-          code: this.getAttribute('data-code'),
-        }
-        this.classList.add('dragging')
-        event.dataTransfer.effectAllowed = 'move'
-        event.dataTransfer.setData('text/plain', dragFrom.code || dragFrom.groupId)
-      })
-      rows[i].addEventListener('dragend', function () {
-        this.classList.remove('dragging')
-        var targets = groupsEl.querySelectorAll('.drag-over')
-        for (var j = 0; j < targets.length; j++) targets[j].classList.remove('drag-over')
-        dragFrom = null
-      })
-      rows[i].addEventListener('dragover', function (event) {
-        event.preventDefault()
-        event.dataTransfer.dropEffect = 'move'
-        this.classList.add('drag-over')
-      })
-      rows[i].addEventListener('dragleave', function () {
-        this.classList.remove('drag-over')
-      })
-      rows[i].addEventListener('drop', function (event) {
-        event.preventDefault()
-        this.classList.remove('drag-over')
-        if (!dragFrom) return
-        var targetGroupId = this.getAttribute('data-id')
-        var targetCode = this.getAttribute('data-code')
-        // 股票拖拽：仅允许在同一个分组内重排；分组拖拽：整组重排。
-        if (dragFrom.code) {
-          if (dragFrom.code === targetCode || dragFrom.groupId !== targetGroupId) return
-          var group = state.data.groups.find(function (g) { return g.id === dragFrom.groupId })
-          if (!group) return
-          var from = group.codes.indexOf(dragFrom.code)
-          var to = group.codes.indexOf(targetCode)
-          if (from < 0 || to < 0) return
-          group.codes.splice(from, 1)
-          group.codes.splice(to, 0, dragFrom.code)
-        } else {
-          if (dragFrom.groupId === targetGroupId) return
-          var groups = state.data.groups
-          var fromGroup = groups.findIndex(function (g) { return g.id === dragFrom.groupId })
-          var toGroup = groups.findIndex(function (g) { return g.id === targetGroupId })
-          if (fromGroup < 0 || toGroup < 0) return
-          var moved = groups.splice(fromGroup, 1)[0]
-          groups.splice(toGroup, 0, moved)
-        }
-        persistOrder()
-      })
+  function clearMarker() {
+    if (dropMarker) dropMarker.classList.remove('drop-before', 'drop-after')
+    dropMarker = null
+  }
+
+  function clearDrag() {
+    clearMarker()
+    if (dragFrom) dragFrom.row.classList.remove('dragging')
+    dragFrom = null
+    groupsEl.classList.remove('sorting')
+  }
+
+  function dropTarget(event) {
+    if (!dragFrom || busy || needsRefresh) return null
+    if (event.target.closest('input, button, select, textarea, a, [contenteditable="true"]')) return null
+    var target = dragFrom.kind === 'group'
+      ? event.target.closest('[data-action="group-row"], [data-drop="group-end"]')
+      : event.target.closest('[data-drop]')
+    if (!target || !groupsEl.contains(target)) return null
+    var kind = target.getAttribute('data-action') === 'group-row' ? 'group' : target.getAttribute('data-drop')
+    if (kind !== dragFrom.kind && kind !== dragFrom.kind + '-end') return null
+    if (dragFrom.kind === 'code' && target.getAttribute('data-id') !== dragFrom.groupId) return null
+    var end = kind === dragFrom.kind + '-end'
+    var rect = target.getBoundingClientRect()
+    return {
+      target: target,
+      marker: kind === 'group' ? target.closest('.group-card') : target,
+      end: end,
+      after: !end && event.clientY >= rect.top + rect.height / 2
     }
   }
+
+  // Delegate each event once. Only handles are draggable, never their nested rows/cards.
+  groupsEl.addEventListener('dragstart', function (event) {
+    event.stopPropagation()
+    clearDrag()
+    var handle = event.target.closest('[data-drag]')
+    if (!handle || !groupsEl.contains(handle) || !canEdit(true) || !event.dataTransfer) {
+      event.preventDefault()
+      return
+    }
+    var row = handle.closest('[data-action="code-row"], [data-action="group-row"]')
+    dragFrom = { kind: handle.getAttribute('data-drag'), groupId: row.getAttribute('data-id'), code: row.getAttribute('data-code'), row: row }
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', dragFrom.code || dragFrom.groupId)
+    row.classList.add('dragging')
+    groupsEl.classList.add('sorting')
+  })
+
+  groupsEl.addEventListener('dragover', function (event) {
+    event.stopPropagation()
+    clearMarker()
+    var drop = dropTarget(event)
+    if (event.dataTransfer) event.dataTransfer.dropEffect = drop ? 'move' : 'none'
+    if (!drop) return
+    event.preventDefault()
+    dropMarker = drop.marker
+    dropMarker.classList.add(drop.after ? 'drop-after' : 'drop-before')
+  })
+
+  groupsEl.addEventListener('dragleave', function (event) {
+    event.stopPropagation()
+    if (dropMarker && !dropMarker.contains(event.relatedTarget)) clearMarker()
+  })
+
+  groupsEl.addEventListener('dragend', function (event) {
+    event.stopPropagation()
+    clearDrag()
+  })
+
+  // Inputs outside #groups can also accept the native text/plain payload.
+  document.addEventListener('drop', function (event) {
+    if (!dragFrom) return // Leave external text drops and their default actions alone.
+    event.stopPropagation()
+    var drop = dropTarget(event)
+    var source = dragFrom
+    clearDrag() // Consume the gesture before mutating: no parent or repeated drop can save twice.
+    event.preventDefault() // Internal drag text must not get inserted into an input.
+    if (!drop) return
+    var list, from, boundary
+    if (source.kind === 'group') {
+      list = state.data.groups
+      from = list.findIndex(function (g) { return g.id === source.groupId })
+      boundary = drop.end ? list.length : list.findIndex(function (g) { return g.id === drop.target.getAttribute('data-id') })
+    } else {
+      var group = findGroup(source.groupId)
+      if (!group) return
+      list = group.codes
+      from = list.indexOf(source.code)
+      boundary = drop.end ? list.length : list.indexOf(drop.target.getAttribute('data-code'))
+    }
+    if (from < 0 || boundary < 0) return
+    if (drop.after) boundary++
+    // The insertion boundary refers to the list BEFORE removing its source.
+    var to = boundary - (from < boundary ? 1 : 0)
+    if (to === from) return
+    list.splice(to, 0, list.splice(from, 1)[0])
+    persistOrder()
+  })
 
   function findGroup(groupId) {
     return (state.data.groups || []).find(function (g) { return g.id === groupId })
   }
 
   function moveGroup(groupId, direction) {
+    if (!canEdit(true) || (direction !== -1 && direction !== 1)) return
     var groups = state.data.groups
     var index = groups.findIndex(function (g) { return g.id === groupId })
     var target = index + direction
@@ -292,6 +397,7 @@ export function renderWatchlistPage(): string {
   }
 
   function moveCode(groupId, code, direction) {
+    if (!canEdit(true) || (direction !== -1 && direction !== 1)) return
     var group = findGroup(groupId)
     if (!group) return
     var index = group.codes.indexOf(code)
@@ -303,10 +409,50 @@ export function renderWatchlistPage(): string {
   }
 
   function persistOrder() {
+    orderQueue.push(copy(state.data.groups))
     render()
-    api('POST', '/v1/watchlist/replace', { groups: state.data.groups })
-      .then(function () { setMsg('顺序已保存', true) })
-      .catch(function (error) { setMsg('保存顺序失败：' + error.message, false) })
+    setMsg('正在保存顺序…', true)
+    if (!saving) saveOrders()
+  }
+
+  async function saveOrders() {
+    saving = true
+    try {
+      while (orderQueue.length) {
+        // Each gesture owns a snapshot; only the acknowledged revision feeds the next write.
+        var groups = orderQueue.shift()
+        var data = checkedState(await api('POST', '/v1/watchlist/replace', {
+          groups: groups, baseUpdatedAt: confirmed.updatedAt
+        }))
+        confirmed = copy(data)
+        state.data.updatedAt = data.updatedAt
+        state.data.names = data.names
+      }
+      var changed = JSON.stringify(state.data.groups) !== JSON.stringify(confirmed.groups)
+      state.data = copy(confirmed)
+      // An acknowledgement must not detach a second drag already in progress.
+      if (changed) render()
+      setMsg('顺序已保存', true)
+    } catch (error) {
+      orderQueue = []
+      needsRefresh = true
+      clearDrag()
+      var reason = error.status === 409 ? '云端已有更新，排序未保存' : '保存顺序失败：' + error.message
+      try {
+        // 409 includes the authoritative WatchlistState. Other failures may have
+        // reached the server, so read back instead of claiming a local rollback saved.
+        var latest = error.status === 409 ? error.data : await api('GET', '/v1/watchlist')
+        state.data = checkedState(latest)
+        confirmed = copy(state.data)
+        needsRefresh = false
+        setMsg(reason + '；已恢复云端数据，未继续保存的排序已取消，请重新排序', false)
+      } catch (reloadError) {
+        state.data = copy(confirmed)
+        needsRefresh = true
+        setMsg(reason + '；无法确认云端数据，显示上次确认的顺序。请刷新后再操作', false)
+      }
+      render()
+    } finally { saving = false }
   }
 
   function inputFor(element) {
@@ -365,18 +511,15 @@ export function renderWatchlistPage(): string {
 
   async function addCandidate(groupId, candidate) {
     var candidates = candidatesFor(groupId)
-    try {
-      await api('POST', '/v1/watchlist/groups/' + encodeURIComponent(groupId) + '/codes', { code: candidate.code })
+    if (await mutate('POST', '/v1/watchlist/groups/' + encodeURIComponent(groupId) + '/codes', { code: candidate.code })) {
       if (candidates) candidates.innerHTML = ''
       var input = document.querySelector('input[data-action="code-input"][data-id="' + groupId + '"]')
       if (input) input.value = ''
-      await load()
-    } catch (error) {
-      setMsg('添加失败：' + error.message, false)
     }
   }
 
   document.getElementById('connect').addEventListener('click', async function () {
+    if (busy || saving) return
     var token = tokenInput.value.trim()
     if (!token) { setMsg('请输入 Token', false); return }
     state.token = token
@@ -389,11 +532,7 @@ export function renderWatchlistPage(): string {
     var input = document.getElementById('newGroupName')
     var name = input.value.trim()
     if (!name) { setMsg('请输入分组名称', false); return }
-    try {
-      await api('POST', '/v1/watchlist/groups', { name: name })
-      input.value = ''
-      await load()
-    } catch (error) { setMsg('新建分组失败：' + error.message, false) }
+    if (await mutate('POST', '/v1/watchlist/groups', { name: name })) input.value = ''
   })
 
   document.getElementById('refresh').addEventListener('click', load)
@@ -420,7 +559,6 @@ export function renderWatchlistPage(): string {
     }
 
     if (saved) {
-      state.token = saved
       document.getElementById('login').classList.add('hidden')
       app.classList.remove('hidden')
       await load()
@@ -438,10 +576,10 @@ export function renderWatchlistPage(): string {
     var name = button.getAttribute('data-name')
     try {
       if (action === 'del-group') {
-        if (!confirm('确定删除该分组？')) return
-        await api('DELETE', '/v1/watchlist/groups/' + encodeURIComponent(id))
+        if (!canEdit(false) || !confirm('确定删除该分组？')) return
+        await mutate('DELETE', '/v1/watchlist/groups/' + encodeURIComponent(id))
       } else if (action === 'del-code') {
-        await api('DELETE', '/v1/watchlist/groups/' + encodeURIComponent(id) + '/codes/' + encodeURIComponent(code))
+        await mutate('DELETE', '/v1/watchlist/groups/' + encodeURIComponent(id) + '/codes/' + encodeURIComponent(code))
       } else if (action === 'move-group') {
         var groupDirection = Number(button.getAttribute('data-dir') || 0)
         moveGroup(id, groupDirection)
@@ -458,7 +596,6 @@ export function renderWatchlistPage(): string {
         await addCandidate(id, { code: code, name: name || '' })
         return
       }
-      await load()
     } catch (error) { setMsg('操作失败：' + error.message, false) }
   })
 
@@ -469,12 +606,6 @@ export function renderWatchlistPage(): string {
     var id = input.getAttribute('data-id')
     await searchCode(id, input.value)
   })
-
-  if (saved) {
-    state.token = saved
-    app.classList.remove('hidden')
-    load()
-  }
 })()
 </script>
 </body>

@@ -58,7 +58,9 @@ test('successful login persists only allowlisted cookies with private permission
   }
   const { auth, file, dir } = await fixture(t, qrFetcher(fetcher))
   assert.equal((await login(auth)).status, 'success')
-  assert.equal((await stat(file)).mode & 0o777, 0o600)
+  // NTFS 不保留 POSIX 权限位（stat 恒为 0o666），权限断言只在 POSIX 平台有意义。
+  if (process.platform !== 'win32')
+    assert.equal((await stat(file)).mode & 0o777, 0o600)
   assert.deepEqual(await readdir(dir), ['session.json'])
   assert.doesNotMatch(await auth.cookieHeader() ?? '', /unrelated/u)
   const original = await auth.status()

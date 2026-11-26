@@ -24,18 +24,20 @@
 
 自选管理：
 
-- `GET /v1/watchlist`：读取全部分组与名称映射；
-- `POST /v1/watchlist/replace`：整表覆盖（客户端全量同步用）；
+- `GET /v1/watchlist`：读取全部分组与名称映射；带 `?since=<updatedAt>` 且无变化时返回 `{"unchanged":true,"updatedAt":...}`，供客户端增量轮询；
+- `POST /v1/watchlist/replace`：整表覆盖（客户端全量同步用）；需带 `baseUpdatedAt` 做乐观锁，多终端冲突返回 `409` 并附带当前云端状态；
 - `POST /v1/watchlist/groups`、`DELETE /v1/watchlist/groups/{id}`：增删分组；
 - `POST /v1/watchlist/groups/{id}/codes`、`DELETE /v1/watchlist/groups/{id}/codes/{code}`：增删股票；
+- `GET /v1/watchlist/backups`、`POST /v1/watchlist/restore`：查看写入前的自动快照（最多 10 份）并回滚到其中一份；回滚本身也是一次写入，会推进 `updatedAt` 并同步到客户端；
 - 数据存于 `BONGOSTOCK_WATCHLIST_FILE`（默认 `/var/lib/bongostock-gateway/watchlist.json`），结构与桌面客户端一致，添加股票时服务端自动解析证券名称；
-- `GET /watchlist`：无鉴权的自选管理页面，浏览器输入与客户端相同的 Bearer Token 即可增删查。
+- `GET /watchlist`：无鉴权的自选管理页面，浏览器输入与客户端相同的 Bearer Token 即可增删查，支持拖动分组与组内证券重排，与客户端共用同一份顺序。
 
 `/v1/quotes`、`/v1/search`、`/v1/klines` 和 `/v1/trends` 保持 BongoStock 客户端现有调用方式不变。客户端是否使用扩展接口由客户端自行决定。
 
 信息流与媒体（可选，给客户端的信息流面板用）：
 
 - `GET /v1/feeds`：支持 B 站推荐（`rcmd`）、每周必看（`weekly`）、排行（`rank`）、关注视频（`dynamic`）；兼容热门（`bili`）与 V2EX 热门（`v2ex`）；
+- `GET /v1/feeds/weekly/issues`：返回上游真实的每周必看期数目录（按期号降序、不推算不补齐），缓存 12 小时，`refresh=1` 强制刷新；选定后请求 `/v1/feeds?source=weekly&weeklyNumber=N`，指定期数不可用时直接报错，不会偷偷回退到最新一期；
 - `GET /v1/media/stream`：代理 B 站视频字节流，支持 `Range` 透传，供 `<video>` 直接播放；缺少 `cid` 时按 `bvid` 查询；
 - `GET /v1/media/cover`：按 `bvid` 代理压缩封面图；
 - 只接受结构化参数，**不接受任意 URL**，避免网关被当成开放代理；
@@ -47,10 +49,13 @@ B 站账号：
 
 - `GET /v1/bili/qrcode`、`GET /v1/bili/qrcode/poll`：生成二维码并查询扫码状态；
 - `GET /v1/bili/status`、`DELETE /v1/bili/session`：查询状态与退出本网关账号；
+- `GET /v1/bili/history`：只读云端观看历史，游标分页（`cursor` 由服务端签名并绑定账号与登录代际），返回每个视频最近观看的分 P 与进度；须携带状态接口的 `mid` / `revision`；
+- `POST /v1/bili/progress`：上报分 P 播放进度与本次会话实际播放秒数，正文上限 4 KiB；只尝试一次、不自动重试副作用，请求期间换号返回 `409`；
+- `GET /v1/bili/parts`：按 `bvid` 查询多 P 视频的分 P 列表与时长，供选集与续播校验；
 - `GET /v1/bili/favorites/folders`、`GET /v1/bili/favorites/videos`：携带状态接口返回的 `mid` / `revision`，只读浏览自己创建的收藏夹和其中的普通视频，包括当前账号可读的私密夹；每页 20 条资源，最多 50 页，过滤失效/非视频资源与达到加载上限时会明确返回 `notice`；
 - 收藏列表不缓存，每页重新校验收藏夹归属；请求固定使用捕获的 Cookie，换号后的迟到成功或失败返回 `409`。收藏不提供增删操作，列表不逐条补查 `cid`，封面和播放继续使用现有网关媒体路径；
 - 扫码后登录凭据只保存在网关的 `BONGOSTOCK_BILI_SESSION_FILE`，默认 `/var/lib/bongostock-gateway/bili-session.json`，文件权限为 `600`，服务用户必须可写；
-- 同一网关共用一个 B 站账号。未登录可查看游客推荐、每周必看和排行；关注视频和账号收藏需要登录。账号登录状态过期后需重新扫码。收藏采用社区记录的网页 API，本地测试使用模拟上游，不代表真实账号或私密夹已验收。
+- 同一网关共用一个 B 站账号。未登录可查看游客推荐、每周必看和排行；关注视频、账号收藏与云端观看历史需要登录。账号登录状态过期后需重新扫码。收藏采用社区记录的网页 API，本地测试使用模拟上游，不代表真实账号或私密夹已验收。
 
 JSON `/v1/` 请求需要 `Authorization: Bearer <token>`；媒体接口另支持 query `token`，自选管理接口支持 `bs_session` Cookie。账号接口只接受 Bearer，不接受这两种替代方式。服务日志只记录方法、路径、状态码和耗时，不记录正文、查询参数或凭据。
 
@@ -117,7 +122,7 @@ curl -X POST http://127.0.0.1:8787/v1/klines \
 - 请求正文最大 64 KiB；
 - 默认每个客户端每分钟最多 120 个请求；
 - 报价缓存约 5 秒，趋势缓存约 30 秒，日 K 缓存约 5 分钟；
-- 信息流缓存约 10 分钟；视频直链与封面地址各缓存约 30 分钟；
+- 信息流缓存约 10 分钟，每周必看期数目录缓存 12 小时；视频直链与封面地址各缓存约 30 分钟；
 - `/v1/media/*` 使用独立限流桶，配额为每分钟请求数的 20 倍，不与行情争用；
 - 单路 360P 视频约 370 kbps，720P 约 1 Mbps；视频流不设服务端超时，客户端断开时同步断开上游；
 - 自选最多 8 个分组、去重后最多 300 只证券，分组名最长 20 字符；

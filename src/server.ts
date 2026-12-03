@@ -1,8 +1,8 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { URL } from 'node:url'
 
-import type { GatewayConfig } from './config.js'
+import { OWNER_ID, type GatewayConfig } from './config.js'
 import type { FeedProvider, MarketProvider, MediaProvider, MediaUpstream, NewsProvider } from './types.js'
 import type { BiliAuthService } from './providers/biliAuth.js'
 import type { BiliHistoryService } from './providers/biliHistory.js'
@@ -47,40 +47,17 @@ function json(response: ServerResponse, statusCode: number, value: unknown) {
   response.end(body)
 }
 
-/** 固定时间比较，避免通过响应时间推断密钥。 */
-function matchesSecret(actual: string, expected: string) {
-  return timingSafeEqual(
-    createHash('sha256').update(Buffer.from(actual)).digest(),
-    createHash('sha256').update(Buffer.from(expected)).digest(),
-  )
-}
-
-function bearerMatches(request: IncomingMessage, expected: string) {
-  const header = request.headers.authorization ?? ''
-  const prefix = 'Bearer '
-  if (!header.startsWith(prefix)) return false
-  return matchesSecret(header.slice(prefix.length), expected)
-}
-
-/**
- * 管理页的会话 cookie。
- *
- * 页面里的 fetch 走不了 Authorization 头（用户直接用浏览器打开，没有客户端帮忙注入），
- * 所以带 ?t= 打开一次，服务端换成 cookie。cookie 里放的是派生的哈希而不是 token 本身，
- * 即使被看到也不能直接拿去当 Bearer 用。
- */
 const WATCHLIST_COOKIE = 'bs_session'
 const WATCHLIST_COOKIE_MAX_AGE = 30 * 24 * 60 * 60
 
-function watchlistSessionValue(token: string) {
-  return createHash('sha256').update(`bongostock-watchlist:${token}`).digest('hex')
+function digest(value: string) {
+  return createHash('sha256').update(value).digest('hex')
 }
 
-function hasWatchlistSession(request: IncomingMessage, token: string) {
-  const raw = request.headers.cookie
-  if (typeof raw !== 'string' || raw.length === 0) return false
-  const expected = `${WATCHLIST_COOKIE}=${watchlistSessionValue(token)}`
-  return raw.split(';').some(part => part.trim() === expected)
+function readWatchlistCookie(request: IncomingMessage) {
+  const prefix = WATCHLIST_COOKIE + '='
+  const cookies = (request.headers.cookie ?? '').split(';').map(part => part.trim())
+  return cookies.find(cookie => cookie.startsWith(prefix))?.slice(prefix.length)
 }
 
 async function readJson(request: IncomingMessage, maxBytes: number): Promise<unknown> {
@@ -144,6 +121,8 @@ async function pipeMedia(response: ServerResponse, upstream: MediaUpstream) {
   }
   response.setHeader('X-Content-Type-Options', 'nosniff')
 
+  response.setHeader('Cache-Control', 'private, no-store')
+
   if (!upstream.body) {
     response.end()
     return
@@ -156,18 +135,57 @@ async function pipeMedia(response: ServerResponse, upstream: MediaUpstream) {
   stream.pipe(response)
 }
 
+interface AccountServices {
+  watchlist?: WatchlistStore | undefined
+  feedProvider?: FeedProvider | undefined
+  mediaProvider?: MediaProvider | undefined
+  biliAuth?: BiliAuthService | undefined
+  biliHistory?: BiliHistoryService | undefined
+  biliFavorites?: BiliFavoritesService | undefined
+}
+
+interface GatewayAccount {
+  id: string
+  cookie: string
+  services: AccountServices
+}
+
 export function createGatewayServer(
   config: GatewayConfig,
   provider: MarketProvider,
   newsProvider?: NewsProvider,
-  watchlist?: WatchlistStore,
-  feedProvider?: FeedProvider,
-  mediaProvider?: MediaProvider,
-  biliAuth?: BiliAuthService,
-  biliHistory?: BiliHistoryService,
-  biliFavorites?: BiliFavoritesService,
+  createAccountServices: (id: string) => AccountServices = () => ({}),
 ): Server {
   const rateWindows = new Map<string, RateWindow>()
+  const byToken = new Map<string, GatewayAccount>()
+  const bySession = new Map<string, GatewayAccount>()
+  for (const [id, token] of [[OWNER_ID, config.token] as const, ...Object.entries(config.userTokens ?? {})]) {
+    // Preserve installed owner sessions. New accounts bind their cookie to the stable account ID.
+    const cookie = digest(id === OWNER_ID ? `bongostock-watchlist:${token}` : `bongostock-user-watchlist:${id}:${token}`)
+    const account = { id, cookie, services: createAccountServices(id) }
+    byToken.set(digest(token), account)
+    bySession.set(cookie, account)
+  }
+
+  function authenticate(request: IncomingMessage, url: URL): GatewayAccount | undefined {
+    const authorization = request.headers.authorization
+    const mediaTokens = url.pathname.startsWith('/v1/media/') ? url.searchParams.getAll('token') : []
+    if (mediaTokens.length > 1) return
+    if (authorization !== undefined) {
+      if (!authorization.startsWith('Bearer ')) return
+      const account = byToken.get(digest(authorization.slice(7)))
+      if (mediaTokens.length && byToken.get(digest(mediaTokens[0]!)) !== account) return
+      return account
+    }
+    if (mediaTokens.length) return byToken.get(digest(mediaTokens[0]!))
+    if (url.pathname !== '/v1/watchlist' && !url.pathname.startsWith('/v1/watchlist/')) return
+
+    const account = bySession.get(readWatchlistCookie(request) ?? '')
+    const expected = request.headers['x-bongostock-account']
+    // Bind mutations to the account the tab originally displayed, even if another tab switches the cookie.
+    if (request.method === 'GET' && expected === undefined) return account
+    return account?.id === expected ? account : undefined
+  }
 
   const server = createServer(async (request, response) => {
     const startedAt = Date.now()
@@ -191,18 +209,30 @@ export function createGatewayServer(
         // 客户端带 ?t=<token> 打开一次，换成 HttpOnly cookie 后跳回干净地址，
         // 免得 token 留在地址栏和浏览器历史里。
         const supplied = url.searchParams.get('t')
-        if (supplied && matchesSecret(supplied, config.token)) {
+        if (supplied !== null) {
+          const account = byToken.get(digest(supplied))
+          if (!account || url.searchParams.getAll('t').length !== 1) {
+            json(response, 401, { error: 'unauthorized' })
+            return
+          }
           const secure = request.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''
           response.writeHead(302, {
-            'Set-Cookie': `${WATCHLIST_COOKIE}=${watchlistSessionValue(config.token)}; HttpOnly; SameSite=Lax; Path=/${secure}; Max-Age=${WATCHLIST_COOKIE_MAX_AGE}`,
-            'Location': '/watchlist',
+            'Set-Cookie': `${WATCHLIST_COOKIE}=${account.cookie}; HttpOnly; SameSite=Lax; Path=/${secure}; Max-Age=${WATCHLIST_COOKIE_MAX_AGE}`,
+            'Location': `/watchlist?account=${account.id}`,
             'Cache-Control': 'no-store',
+            'Referrer-Policy': 'no-referrer',
           })
           response.end()
           return
         }
 
-        html(response, renderWatchlistPage())
+        const sessionAccount = bySession.get(readWatchlistCookie(request) ?? '')
+        const requested = url.searchParams.get('account')
+        if (requested !== null && sessionAccount?.id !== requested) {
+          json(response, 401, { error: '管理页账号已切换或会话已过期，请从客户端重新打开' })
+          return
+        }
+        html(response, renderWatchlistPage(sessionAccount?.id))
         return
       }
 
@@ -211,24 +241,17 @@ export function createGatewayServer(
         return
       }
 
-      // 三种凭据：Bearer 头（客户端）、会话 cookie（管理页）、query token（媒体标签）。
-      const watchlistRequest = path === '/v1/watchlist' || path.startsWith('/v1/watchlist/')
-      const sessionOk = watchlistRequest && hasWatchlistSession(request, config.token)
-
-      // <video> / <img> 没法带 Authorization 头，所以只对媒体路径接受 ?token=。
-      // 其它接口一律不认 query token，免得 token 混进行情等请求的 URL 和日志。
-      const mediaToken = path.startsWith('/v1/media/') ? url.searchParams.get('token') : null
-      const mediaTokenOk = Boolean(mediaToken) && matchesSecret(String(mediaToken), config.token)
-
-      if (!bearerMatches(request, config.token) && !sessionOk && !mediaTokenOk) {
+      const account = authenticate(request, url)
+      if (!account) {
         json(response, 401, { error: 'unauthorized' })
         return
       }
+      const { watchlist, feedProvider, mediaProvider, biliAuth, biliHistory, biliFavorites } = account.services
 
       const address = clientAddress(request, config.trustProxy)
       // 视频播放会随进度拖动产生大量 Range 请求，单独计一份配额，免得挤占行情请求。
       const isMediaRequest = path.startsWith('/v1/media/')
-      const bucket = `${address}|${isMediaRequest ? 'media' : 'api'}`
+      const bucket = `${account.id}|${address}|${isMediaRequest ? 'media' : 'api'}`
       const quota = isMediaRequest ? config.rateLimitPerMinute * 20 : config.rateLimitPerMinute
       const now = Date.now()
       const window = rateWindows.get(bucket)
@@ -562,7 +585,7 @@ export function createGatewayServer(
         return
       }
 
-      if (path === '/v1/search') {
+      if (path === '/v1/search' || path === '/v1/watchlist/search') {
         const rows = await withinTimeout(provider.search(parseSearchQuery(body.query), parseSource(body.source)), config.requestTimeoutMs)
         json(response, 200, { candidates: rows })
         return

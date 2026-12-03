@@ -39,7 +39,7 @@ async function fixture(t: TestContext, enabled = true) {
     feedCacheMs: 600000, mediaPlayurlCacheMs: 1800000, mediaCoverCacheMs: 1800000,
     watchlistFile: join(dir, 'watchlist.json'), biliSessionFile: file,
   }
-  const server = createGatewayServer(config, {} as MarketProvider, undefined, undefined, undefined, undefined, auth, enabled ? service : undefined)
+  const server = createGatewayServer(config, {} as MarketProvider, undefined, () => ({ biliAuth: auth, biliHistory: enabled ? service : undefined }))
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(async () => { server.close(); await once(server, 'close') })

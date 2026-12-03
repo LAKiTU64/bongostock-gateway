@@ -84,7 +84,9 @@ async function withServer(
   run: (baseUrl: string) => Promise<void>,
   extra?: { feeds?: FeedProvider, media?: MediaProvider, biliAuth?: BiliAuthService },
 ) {
-  const server = createGatewayServer(config, provider, undefined, undefined, extra?.feeds, extra?.media, extra?.biliAuth)
+  const server = createGatewayServer(config, provider, undefined, () => ({
+    feedProvider: extra?.feeds, mediaProvider: extra?.media, biliAuth: extra?.biliAuth,
+  }))
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const address = server.address()

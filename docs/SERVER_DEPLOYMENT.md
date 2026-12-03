@@ -26,7 +26,7 @@ bongostock-gateway ───── 上游公开行情源 / 可选妙想资讯
 
 ## 2. 前置条件
 
-以下命令默认通过具有 `sudo` 权限的管理账号执行。推荐 Ubuntu 24.04、Git、Nginx、Python venv、OpenSSL、Node.js 22 LTS 和 pnpm；项目最低支持 Node.js 18。
+以下命令默认通过具有 `sudo` 权限的管理账号执行。推荐 Ubuntu 24.04、Git、Nginx、Python venv、OpenSSL、Node.js 22 LTS 和 pnpm；项目最低支持 Node.js 20。
 
 ```bash
 sudo apt update
@@ -34,7 +34,7 @@ sudo apt install -y git nginx ca-certificates curl openssl python3 python3-venv
 node --version
 ```
 
-如果 Node.js 低于 18，先通过可信的软件源安装 Node.js 22 LTS，再继续。启用 pnpm：
+如果 Node.js 低于 20，先通过可信的软件源安装 Node.js 22 LTS，再继续。启用 pnpm：
 
 ```bash
 sudo corepack enable
@@ -225,15 +225,15 @@ timer 每天检查四次；只有证书真正续期成功时，deploy hook 才 r
 
 ## 9. 客户端接入
 
-在 BongoStock 的“偏好设置 → 行情”中选择“外接行情服务”：
+在 BongoStock「设置 → 连接」中填写服务地址和分配给自己的 token。
 
 ```text
 服务地址：https://<PUBLIC_IP_OR_DOMAIN>
-Bearer Token：/etc/bongostock-gateway.env 中的 BONGOSTOCK_TOKEN
+Bearer Token：管理员为当前用户分配的 token
 超时：8000 ms
 ```
 
-“测试连接”只访问 `/v1/capabilities`。成功后 Token 会保存在客户端本机应用数据中，重启无需重新输入。
+「测试连接」请求 `/v1/capabilities`。正式客户端将 token 保存在本机系统凭据库中。
 
 ## 10. 日常更新
 
@@ -256,7 +256,21 @@ curl --fail http://127.0.0.1:8787/healthz
 
 更新不应覆盖 `/etc/bongostock-gateway.env`、Nginx 站点或证书目录。
 
-## 11. Token 轮换
+## 11. 用户管理
+
+### 多用户 token
+
+主用户使用 `BONGOSTOCK_TOKEN`。为其他人分配访问权限时，用 `openssl rand -hex 32` 为每人生成一个 token。在 `/etc/bongostock-gateway.env` 中添加一行 JSON 映射，下面两个值需分别换成生成的 token。
+
+```dotenv
+BONGOSTOCK_USER_TOKENS='{"alice":"<alice 的随机 token>","bob":"<bob 的随机 token>"}'
+```
+
+用户 ID 使用小写字母、数字、短横线或下划线，以字母或数字开头，最长 64 字符。`owner` 留给主用户。每个 token 至少 16 个字符，且各不相同。修改后重启 `bongostock-gateway.service`。轮换时保留 ID 并替换对应 token，原用户的数据会保留。删除该 ID 可撤销访问，磁盘上的数据会保留。为新用户创建新的 ID，以免把已有数据分给别人。
+
+主用户继续使用原自选、备份和 B 站会话文件。其他用户的文件分别放在各原文件所在目录的 `users/<id>/` 下，沿用原文件名。例如默认配置下，Alice 的自选保存在 `/var/lib/bongostock-gateway/users/alice/watchlist.json`。
+
+### 主用户 token 轮换
 
 ```bash
 NEW_TOKEN="$(openssl rand -hex 32)"
@@ -266,7 +280,7 @@ printf '%s\n' "$NEW_TOKEN"
 unset NEW_TOKEN
 ```
 
-轮换后必须在每台客户端更新 Token。证书自动续期与 Token 无关。
+轮换后，在使用主用户 token 的设备上更新连接配置。证书自动续期与 Token 无关。
 
 ## 12. 运维检查与排错
 

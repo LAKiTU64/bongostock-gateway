@@ -2,7 +2,7 @@
 const appIcon = 'data:image/png;base64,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'
 
 /** Standalone management UI served by GET /watchlist. */
-export function renderWatchlistPage(): string {
+export function renderWatchlistPage(accountId?: string): string {
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -148,7 +148,7 @@ export function renderWatchlistPage(): string {
   </header>
   <section id="login">
     <div class="panel login-panel">
-      <label for="token">访问令牌</label>
+      <label for="token">Token</label>
       <div class="stock-search">
         <input type="password" id="token" autocomplete="off" spellcheck="false">
         <button class="control primary" id="connect">连接</button>
@@ -173,6 +173,7 @@ export function renderWatchlistPage(): string {
 
 <script>
 (function () {
+  var account = ${JSON.stringify(accountId ?? null).replace(/</gu, '\\u003c')}
   var state = { token: '', data: null }
   var tokenInput = document.getElementById('token')
   var app = document.getElementById('app')
@@ -220,12 +221,9 @@ export function renderWatchlistPage(): string {
   }
 
   var login = document.getElementById('login')
-  var connectionAttempt = 0
-  var saved = null
-  try { saved = localStorage.getItem('bongostock.watchlist.token') } catch (e) { /* ignore */ }
-  if (saved) {
-    state.token = saved
-    tokenInput.value = saved
+  if (!account) {
+    try { state.token = localStorage.getItem('bongostock.watchlist.token') || '' } catch (e) { /* unavailable storage */ }
+    tokenInput.value = state.token
   }
 
   function setMsg(text, ok) {
@@ -235,15 +233,37 @@ export function renderWatchlistPage(): string {
     operationMsg.className = msgEl.className
   }
 
-  async function api(method, path, body, verifyBearer) {
-    // Cookie sessions authorize watchlist routes only; search still needs a saved Bearer token.
+  function handleUnauthorized(error) {
+    if (error.status !== 401) return false
+    state.data = null
+    confirmed = null
+    selectedGroupId = null
+    orderQueue = []
+    needsRefresh = true
+    searchRevision++
+    clearDrag()
+    app.classList.add('hidden')
+    if (account) {
+      login.classList.add('hidden')
+      pageTools.classList.remove('hidden')
+      setMsg('账号已切换或会话已过期，请从客户端重新打开管理页', false)
+    } else {
+      login.classList.remove('hidden')
+      pageTools.classList.add('hidden')
+      setMsg('Token 无效或已过期，请重新输入', false)
+    }
+    return true
+  }
+
+  async function api(method, path, body) {
     var headers = { 'Content-Type': 'application/json' }
-    if (state.token) headers['Authorization'] = 'Bearer ' + state.token
+    if (account) headers['X-BongoStock-Account'] = account
+    else if (state.token) headers['Authorization'] = 'Bearer ' + state.token
 
     var response = await fetch(path, {
       method: method,
       headers: headers,
-      credentials: verifyBearer ? 'omit' : 'same-origin',
+      credentials: account ? 'same-origin' : 'omit',
       body: body ? JSON.stringify(body) : undefined
     })
     var payload = null
@@ -274,14 +294,14 @@ export function renderWatchlistPage(): string {
     return !!state.data
   }
 
-  async function load(verifyBearer) {
+  async function load(manualLogin) {
     if (busy || saving) { setMsg('正在保存或加载，请稍后再刷新', true); return }
     busy = true
     searchRevision++
     clearDrag()
     setMsg('加载中…', true)
     try {
-      acceptState(await api('GET', '/v1/watchlist', null, verifyBearer === true))
+      acceptState(await api('GET', '/v1/watchlist'))
       confirmed = copy(state.data)
       needsRefresh = false
       render()
@@ -292,14 +312,8 @@ export function renderWatchlistPage(): string {
       return true
     } catch (error) {
       needsRefresh = true
-      if (error.status === 401) {
-        login.classList.remove('hidden')
-        app.classList.add('hidden')
-        pageTools.classList.add('hidden')
-        setMsg('令牌无效或已过期，请重新输入', false)
-        return false
-      }
-      if (!state.data && verifyBearer !== true) {
+      if (handleUnauthorized(error)) return false
+      if (!state.data && manualLogin !== true) {
         login.classList.add('hidden')
         pageTools.classList.remove('hidden')
       }
@@ -321,6 +335,7 @@ export function renderWatchlistPage(): string {
       setMsg('已保存', true)
       return true
     } catch (error) {
+      if (handleUnauthorized(error)) return false
       // Structured 400 validation errors are returned before any write. Keep the
       // user's input editable; uncertain outcomes still require a cloud refresh.
       var rejected = error.status === 400 && error.data && typeof error.data.error === 'string' && error.data.error.length > 0
@@ -589,6 +604,7 @@ export function renderWatchlistPage(): string {
       if (changed) render()
       setMsg('顺序已保存', true)
     } catch (error) {
+      if (handleUnauthorized(error)) return
       orderQueue = []
       needsRefresh = true
       clearDrag()
@@ -602,6 +618,7 @@ export function renderWatchlistPage(): string {
         needsRefresh = false
         setMsg(reason + '；已恢复云端数据，未继续保存的排序已取消，请重新排序', false)
       } catch (reloadError) {
+        if (handleUnauthorized(reloadError)) return
         acceptState(copy(confirmed))
         needsRefresh = true
         setMsg(reason + '；无法确认云端数据，显示上次确认的顺序。请刷新后再操作', false)
@@ -643,7 +660,7 @@ export function renderWatchlistPage(): string {
       return revision === searchRevision && selectedGroupId === groupId && inputFor(groupId) === input && input.value.trim() === value
     }
     try {
-      var payload = await api('POST', '/v1/search', { query: value })
+      var payload = await api('POST', '/v1/watchlist/search', { query: value })
       if (!isCurrent()) return
       var rows = (payload && Array.isArray(payload.candidates)) ? payload.candidates : []
       var matches = filterCandidates(rows, value)
@@ -665,11 +682,8 @@ export function renderWatchlistPage(): string {
       candidates.innerHTML = html
     } catch (error) {
       if (!isCurrent()) return
-      if (error.status === 401) {
-        candidates.innerHTML = '<p class="search-message">搜索需要有效的访问令牌 <button class="control" type="button" data-action="enter-token">输入令牌</button></p>'
-      } else {
-        candidates.innerHTML = '<p class="search-message">搜索失败：' + esc(error.message) + '</p>'
-      }
+      if (handleUnauthorized(error)) return
+      candidates.innerHTML = '<p class="search-message">搜索失败：' + esc(error.message) + '</p>'
     }
   }
 
@@ -679,18 +693,13 @@ export function renderWatchlistPage(): string {
   }
 
   async function connect() {
-    if (busy || saving) return
+    if (account || busy || saving) return
     var token = tokenInput.value.trim()
     if (!token) { setMsg('请输入 Token', false); return }
-    connectionAttempt++
     state.token = token
-    var input = inputFor(selectedGroupId)
-    var previousQuery = input ? input.value : ''
     if (await load(true)) {
       try { localStorage.setItem('bongostock.watchlist.token', token) } catch (e) { /* unavailable storage */ }
       tokenInput.value = ''
-      var currentInput = inputFor(input && input.getAttribute('data-id'))
-      if (currentInput) currentInput.value = previousQuery
     }
   }
 
@@ -717,24 +726,7 @@ export function renderWatchlistPage(): string {
 
   document.getElementById('refresh').addEventListener('click', load)
 
-  // 带 ?t=<token> 打开过一次后，服务端已经下发 HttpOnly cookie。
-  // 先探一次：能用 cookie 就直接进管理界面，不打扰用户；否则退回手输 token 的老路。
-  async function probeSession() {
-    try {
-      var response = await fetch('/v1/watchlist', { method: 'GET' })
-      return response.ok
-    } catch (e) {
-      return false
-    }
-  }
-
-  async function boot() {
-    var session = await probeSession()
-    if (connectionAttempt || (!session && !saved)) return
-    await load()
-  }
-
-  boot()
+  if (account || state.token) load()
 
   groupsEl.addEventListener('click', async function (event) {
     var button = event.target.closest('button[data-action]')
@@ -745,10 +737,7 @@ export function renderWatchlistPage(): string {
     if (action === 'select-group') { selectGroup(id); return }
     if (id !== selectedGroupId) return
     var code = button.getAttribute('data-code')
-    if (action === 'enter-token') {
-      login.classList.remove('hidden')
-      tokenInput.focus()
-    } else if (action === 'del-group') {
+    if (action === 'del-group') {
       var group = findGroup(id)
       if (!group || !canEdit(false)) return
       var consequence = group.codes.length ? '组内 ' + group.codes.length + ' 只证券将随分组移除。' : ''

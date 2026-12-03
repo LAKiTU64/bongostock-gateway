@@ -141,7 +141,7 @@ interface Request {
 type PendingRequest = { request: Request; resolve: (result: ReturnType<typeof response>) => void; reject: (error: Error) => void }
 
 async function page(options: { savedToken?: boolean; cookie?: boolean; deferSearch?: boolean; failFirstLoad?: boolean } = {}) {
-  const html = renderWatchlistPage()
+  const html = renderWatchlistPage(options.cookie === false ? undefined : 'owner')
   const document = new Element('document')
   let pointerTarget: Element | null = null
   document.innerHTML = /<body>([\s\S]*?)<script>/.exec(html)![1]!
@@ -163,9 +163,8 @@ async function page(options: { savedToken?: boolean; cookie?: boolean; deferSear
     if (init.body) request.body = JSON.parse(init.body)
     requests.push(request)
     if (request.method === 'GET') {
-      if (options.cookie === false && requests.length === 1) return response(401, { error: 'unauthorized' })
       if (readGate) await readGate
-      if (readError || (options.failFirstLoad && requests.length === 2)) throw new Error('offline')
+      if (readError || (options.failFirstLoad && requests.length === 1)) throw new Error('offline')
       return response(200, clone(remote))
     }
     if (path === '/v1/watchlist/replace') {
@@ -174,8 +173,8 @@ async function page(options: { savedToken?: boolean; cookie?: boolean; deferSear
     if (path.startsWith('/v1/watchlist/groups')) {
       return new Promise<ReturnType<typeof response>>((resolve, reject) => mutations.push({ request, resolve, reject }))
     }
-    if (path === '/v1/search') {
-      if (request.headers?.Authorization !== 'Bearer synthetic-token') return response(401, { error: 'unauthorized' })
+    if (path === '/v1/watchlist/search') {
+      if (request.headers?.Authorization !== 'Bearer synthetic-token' && request.headers?.['X-BongoStock-Account'] !== 'owner') return response(401, { error: 'unauthorized' })
       if (options.deferSearch) {
         return new Promise<ReturnType<typeof response>>((resolve, reject) => searches.push({ request, resolve, reject }))
       }
@@ -246,7 +245,7 @@ test('only explicit handles are draggable; operation feedback is outside the hid
   assert.equal(p.el('#operationMsg').getAttribute('role'), 'status')
   assert.equal(p.el('#operationMsg').getAttribute('aria-live'), 'polite')
   assert.ok(p.el('#login').classList.contains('hidden'))
-  assert.equal(p.requests.length, 2, 'one session probe and one load, even with a saved token')
+  assert.equal(p.requests.length, 1, 'one load, even with a saved token')
 })
 
 test('stock events bubble through the card without becoming a group gesture or saving twice', async () => {
@@ -443,7 +442,7 @@ test('409 displays authoritative cloud data, discards queued orders and uses the
   assert.deepEqual(p.groupIds(), ['c', 'b', 'a'])
   assert.match(p.group('c').textContent, /Cloud change/)
   assert.match(p.message(), /云端已有更新.*已恢复云端数据.*已取消/)
-  assert.equal(p.requests.filter(r => r.method === 'GET').length, 2)
+  assert.equal(p.requests.filter(r => r.method === 'GET').length, 1)
   p.startGroup('c'); p.drop(p.el('[data-drop="group-end"]'))
   assert.equal(p.writes[1]!.request.body!.baseUpdatedAt, 500)
 })
@@ -464,7 +463,7 @@ for (const failure of ['network', 'http', 'malformed'] as const) {
     assert.equal(p.writes.length, 1)
     assert.deepEqual(p.groupIds(), ['b', 'c', 'a'])
     assert.match(p.message(), /保存顺序失败.*已恢复云端数据/)
-    assert.equal(p.requests.filter(r => r.method === 'GET').length, 3)
+    assert.equal(p.requests.filter(r => r.method === 'GET').length, 2)
     p.startGroup('b'); p.drop(p.el('[data-drop="group-end"]'))
     assert.equal(p.writes[1]!.request.body!.baseUpdatedAt, 600)
   })
@@ -502,11 +501,11 @@ test('refresh, auth changes and structural edits cannot race pending order saves
   p.el('#addGroup').dispatch('click')
   p.el('[data-action="del-code"][data-id="a"][data-code="SZ000001"]').dispatch('click')
   await tick()
-  assert.equal(p.requests.length, 3, 'only initial probe, load, and order write')
+  assert.equal(p.requests.length, 2, 'only initial load and order write')
   await p.succeed(0, 101)
   p.el('#refresh').dispatch('click')
   await tick()
-  assert.equal(p.requests.length, 4)
+  assert.equal(p.requests.length, 3)
   p.startGroup('b'); p.drop(p.el('[data-drop="group-end"]'))
   assert.equal(p.writes[1]!.request.body!.baseUpdatedAt, 101)
 })
@@ -595,20 +594,37 @@ test('an authenticated first load can be retried without entering a token', asyn
 })
 
 for (const cookie of [true, false]) {
-  test(`saved token authenticates search after ${cookie ? 'successful' : 'unsuccessful'} cookie probe without duplicate loads`, async () => {
+  test(`search and watchlist use the same ${cookie ? 'cookie account even with a saved token' : 'saved token without cookies'}`, async () => {
     const p = await page({ cookie, savedToken: true })
-    assert.equal(p.requests.length, 2, 'one unauthenticated probe followed by one load')
-    assert.equal(p.requests[0]!.headers?.Authorization, undefined)
-    assert.equal(p.requests[1]!.headers?.Authorization, 'Bearer synthetic-token')
+    assert.equal(p.requests.length, 1)
+    const expectedBearer = cookie ? undefined : 'Bearer synthetic-token'
+    const expectedAccount = cookie ? 'owner' : undefined
+    assert.equal(p.requests[0]!.headers?.Authorization, expectedBearer)
+    assert.equal(p.requests[0]!.headers?.['X-BongoStock-Account'], expectedAccount)
     p.el('[data-action="code-input"][data-id="a"]').value = 'One'
     p.el('[data-action="search-code"][data-id="a"]').dispatch('click')
     await tick()
-    assert.equal(p.requests.length, 3)
-    assert.equal(p.requests[2]!.path, '/v1/search')
-    assert.equal(p.requests[2]!.headers?.Authorization, 'Bearer synthetic-token')
+    assert.equal(p.requests.length, 2)
+    assert.equal(p.requests[1]!.path, '/v1/watchlist/search')
+    assert.equal(p.requests[1]!.headers?.Authorization, expectedBearer)
+    assert.equal(p.requests[1]!.headers?.['X-BongoStock-Account'], expectedAccount)
     assert.match(p.el('[data-candidates="a"]').textContent, /没有找到匹配的证券/)
   })
 }
+
+test('a tab whose cookie switched accounts hides the old list and cancels queued writes', async () => {
+  const p = await page({ savedToken: true })
+  p.startGroup('a'); p.drop(p.el('[data-drop="group-end"]'))
+  p.startGroup('b'); p.drop(p.el('[data-drop="group-end"]'))
+  assert.equal(p.writes[0]!.request.headers?.['X-BongoStock-Account'], 'owner')
+  assert.equal(p.writes[0]!.request.headers?.Authorization, undefined)
+  p.writes[0]!.resolve(response(401, { error: 'unauthorized' }))
+  await tick()
+  assert.equal(p.writes.length, 1)
+  assert.ok(p.el('#app').classList.contains('hidden'))
+  assert.ok(p.el('#login').classList.contains('hidden'))
+  assert.match(p.message(), /账号已切换/)
+})
 
 for (const finalGroup of ['b', 'a']) {
   test(`leaving a group invalidates its pending search even when the final selection is ${finalGroup}`, async () => {
@@ -748,7 +764,7 @@ test('duplicate group validation preserves the input and permits correction and 
   assert.equal(p.el('#newGroupName').value, '')
   assert.equal(p.message(), '已保存')
   assert.deepEqual(p.groupIds(), ['a', 'b', 'c', 'd'])
-  assert.equal(p.requests.filter(r => r.method === 'GET').length, 2)
+  assert.equal(p.requests.filter(r => r.method === 'GET').length, 1)
   p.startGroup('a'); p.drop(p.el('[data-drop="group-end"]'))
   assert.equal(p.writes[0]!.request.body!.baseUpdatedAt, 200)
 })

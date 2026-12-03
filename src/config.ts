@@ -2,6 +2,7 @@ export interface GatewayConfig {
   host: string
   port: number
   token: string
+  userTokens?: Record<string, string>
   requestTimeoutMs: number
   trustProxy: boolean
   maxBodyBytes: number
@@ -28,6 +29,34 @@ function integer(value: string | undefined, fallback: number, min: number, max: 
   return Math.min(max, Math.max(min, Math.round(parsed)))
 }
 
+export const OWNER_ID = 'owner'
+
+function parseUserTokens(raw: string | undefined, ownerToken: string): Record<string, string> {
+  if (!raw?.trim()) return {}
+
+  let entries: unknown
+  try { entries = JSON.parse(raw) }
+  catch { throw new Error('BONGOSTOCK_USER_TOKENS must be a JSON object mapping user IDs to tokens') }
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
+    throw new Error('BONGOSTOCK_USER_TOKENS must be a JSON object mapping user IDs to tokens')
+  }
+
+  const used = new Set([ownerToken])
+  const tokens: Record<string, string> = Object.create(null)
+  for (const [id, token] of Object.entries(entries)) {
+    if (id === OWNER_ID || !/^[a-z0-9][a-z0-9_-]{0,63}$/u.test(id)) {
+      throw new Error('BONGOSTOCK_USER_TOKENS contains an invalid or reserved user ID')
+    }
+    if (typeof token !== 'string' || token.trim() !== token || token.length < 16 || /\s/u.test(token)) {
+      throw new Error('BONGOSTOCK_USER_TOKENS requires tokens of at least 16 characters without whitespace')
+    }
+    if (used.has(token)) throw new Error('Each account requires a unique token')
+    used.add(token)
+    tokens[id] = token
+  }
+  return tokens
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig {
   const token = env.BONGOSTOCK_TOKEN?.trim() ?? ''
 
@@ -39,6 +68,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     host: env.BONGOSTOCK_HOST?.trim() || '127.0.0.1',
     port: integer(env.BONGOSTOCK_PORT, 8787, 1, 65_535),
     token,
+    userTokens: parseUserTokens(env.BONGOSTOCK_USER_TOKENS, token),
     requestTimeoutMs: integer(env.BONGOSTOCK_REQUEST_TIMEOUT_MS, 8_000, 1_000, 30_000),
     trustProxy: env.BONGOSTOCK_TRUST_PROXY === 'true',
     maxBodyBytes: 64 * 1024,

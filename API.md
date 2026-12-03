@@ -224,9 +224,9 @@ GET /v1/feeds?source=bili&page=1&size=20
 | `GET /v1/bili/qrcode` | `{ "key": "...", "url": "https://..." }`；客户端根据 `url` 本地生成二维码 |
 | `GET /v1/bili/qrcode/poll?key=...` | `{ "status": "waiting\|scanned\|success\|expired" }`，可带 `message` |
 | `GET /v1/bili/status` | `{ "logged": false }` 或 `{ "logged": true, "nickname": "...", "mid": "123", "revision": "..." }`；`nickname` 可省略 |
-| `DELETE /v1/bili/session` | `{ "ok": true }`；清除本网关保存的凭据，不代表注销 B 站其他会话 |
+| `DELETE /v1/bili/session` | `{ "ok": true }`；清除当前 token 对应的 B 站凭据，不代表注销 B 站其他会话 |
 
-上述账号接口仅允许 Bearer 鉴权。轮询建议每 2.5 秒一次，前次完成后再安排下次；成功、过期、错误或关闭弹窗后停止。登录成功时服务端保存 Cookie，客户端不接收 Cookie。会话文件由 `BONGOSTOCK_BILI_SESSION_FILE` 指定，默认 `/var/lib/bongostock-gateway/bili-session.json`，权限 `600`。同一网关共用一个账号。
+上述账号接口仅允许 Bearer 鉴权。轮询建议每 2.5 秒一次，前次完成后再安排下次；成功、过期、错误或关闭弹窗后停止。登录成功时服务端保存 Cookie，客户端不接收 Cookie。主用户的会话文件由 `BONGOSTOCK_BILI_SESSION_FILE` 指定，默认 `/var/lib/bongostock-gateway/bili-session.json`，权限 `600`。同一网关中，使用相同 token 的设备共用该用户的 B 站会话。其他用户单独登录。
 
 未登录或登录失效的关注请求返回 `409` 并提示重新扫码。上游网络错误返回 `502`，不会被伪装成退出登录。
 
@@ -391,7 +391,7 @@ GET /v1/media/cover?bvid=BV1rg1FzvEiP
 
 ## 自选分组与自选股
 
-数据保存在 `BONGOSTOCK_WATCHLIST_FILE` 指定的 JSON 文件（默认 `/var/lib/bongostock-gateway/watchlist.json`，权限 600）。结构仿照桌面客户端：`{ version, updatedAt, groups: [{ id, name, codes[] }], names: { code: 名称 } }`。`updatedAt` 为最近一次写入的服务器时间戳（毫秒，严格单调递增）；`names` 由服务端在添加股票时通过上游行情源自动解析，客户端无需自己维护名称。
+每个用户有独立的自选数据与备份。主用户的数据保存在 `BONGOSTOCK_WATCHLIST_FILE` 指定的 JSON 文件（默认 `/var/lib/bongostock-gateway/watchlist.json`，权限 600）。结构仿照桌面客户端：`{ version, updatedAt, groups: [{ id, name, codes[] }], names: { code: 名称 } }`。`updatedAt` 为最近一次写入的服务器时间戳（毫秒，严格单调递增）；`names` 由服务端在添加股票时通过上游行情源自动解析，客户端无需自己维护名称。
 
 ### 备份与回滚（存档机制）
 
@@ -478,21 +478,21 @@ GET /v1/media/cover?bvid=BV1rg1FzvEiP
 
 **① 从客户端一键打开（推荐）**
 
-客户端用系统浏览器打开 `GET /watchlist?t=<token>`，服务端校验通过后下发会话 cookie 并 302 到 `/watchlist`：
+客户端用系统浏览器打开 `GET /watchlist?t=<token>`，服务端校验通过后下发会话 cookie 并 302 到 `/watchlist?account=<用户 ID>`：
 
 ```http
 HTTP/1.1 302 Found
 Set-Cookie: bs_session=<sha256 派生值>; HttpOnly; SameSite=Lax; Path=/; Secure; Max-Age=2592000
-Location: /watchlist
+Location: /watchlist?account=<用户 ID>
 ```
 
-token 只在这一次请求的地址里出现，跳转后地址栏和浏览器历史里都是干净的 `/watchlist`。cookie 有效期 30 天，期间打开免输入。`Secure` 仅在 `X-Forwarded-Proto: https` 时添加。
+token 只在这一次请求的地址里出现，跳转后地址栏只保留用户 ID。cookie 有效期 30 天，期间打开免输入。`Secure` 仅在 `X-Forwarded-Proto: https` 时添加。
 
 **② 手动输入**
 
 直接访问 `/watchlist`，在页面里填入与客户端相同的 Bearer Token。token 存在浏览器 localStorage 里。
 
-**权限边界**：会话 cookie 只对 `/v1/watchlist` 与 `/v1/watchlist/*` 生效，访问行情等其他接口仍返回 401。cookie 里存的是 `sha256("bongostock-watchlist:" + token)`，不是 token 本身。
+管理页的 cookie 仅允许访问 `/v1/watchlist` 与其子路由。页面在 cookie 请求中携带 `X-BongoStock-Account` 指明打开页面时的用户 ID。使用 cookie 写入时必须带此头，身份不一致时返回 `401`。浏览器切换账户后，旧标签页无法写入新账户。证券搜索使用 `POST /v1/watchlist/search`，请求和响应字段与 `/v1/search` 相同。
 
 ## 运维接口
 
@@ -515,7 +515,7 @@ token 只在这一次请求的地址里出现，跳转后地址栏和浏览器�
 | 405 | HTTP 方法不支持 |
 | 409 | 自选同步版本冲突；关注接口未登录；B 站身份/会话代际或二维码已变化 |
 | 413 | 请求正文超过上限（进度接口 4 KiB，其余默认 64 KiB） |
-| 429 | 超过每客户端每分钟请求限制 |
+| 429 | 当前用户和来源 IP 的每分钟请求数超过限额 |
 | 501 | 资讯服务未配置 / 自选服务未启用 / 信息流、媒体或 B 站账号服务未启用 |
 | 502 | 上游行情源不可用或返回无效数据 |
 | 504 | 资讯上游请求超时 |

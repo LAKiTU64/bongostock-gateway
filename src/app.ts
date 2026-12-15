@@ -4,6 +4,8 @@ import { createFeedProvider, createMediaProvider, createNewsProvider, createProv
 import { BiliAuthService } from './providers/biliAuth.js'
 import { BiliFavoritesService } from './providers/biliFavorites.js'
 import { BiliHistoryService } from './providers/biliHistory.js'
+import { Monitor } from './monitor.js'
+import { startMonitor } from './monitorFeed.js'
 import { createGatewayServer } from './server.js'
 
 function accountFile(original: string, id: string) {
@@ -11,7 +13,9 @@ function accountFile(original: string, id: string) {
 }
 
 export function createConfiguredGateway(config: GatewayConfig) {
-  return createGatewayServer(config, createProvider(config), createNewsProvider(config), id => {
+  const provider = createProvider(config)
+  const books: Monitor[] = []
+  const server = createGatewayServer(config, provider, createNewsProvider(config), id => {
     const options = { timeoutMs: config.feedTimeoutMs }
     const biliAuth = new BiliAuthService(accountFile(config.biliSessionFile, id), options)
     const getCookie = () => biliAuth.cookieHeader()
@@ -19,8 +23,12 @@ export function createConfiguredGateway(config: GatewayConfig) {
     const mediaProvider = createMediaProvider(config, getCookie)
     const rememberCover = (bvid: string, url: string) => mediaProvider.rememberCover(bvid, url)
     feedProvider.onCover(rememberCover)
+    const file = accountFile(config.watchlistFile, id)
+    const watchlist = createWatchlistStore(file, config.maxBodyBytes)
+    const monitor = new Monitor(file + '.monitor.json', watchlist)
+    books.push(monitor)
     return {
-      watchlist: createWatchlistStore(accountFile(config.watchlistFile, id)),
+      watchlist, monitor,
       feedProvider,
       mediaProvider,
       biliAuth,
@@ -28,4 +36,6 @@ export function createConfiguredGateway(config: GatewayConfig) {
       biliFavorites: new BiliFavoritesService(biliAuth, { ...options, rememberCover }),
     }
   })
+  startMonitor(server, books, provider)
+  return server
 }

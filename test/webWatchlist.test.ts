@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { symbol, wordmark } from '../src/brand.js'
 import { renderWatchlistPage } from '../src/web.js'
 import type { WatchlistState } from '../src/watchlist.js'
 
@@ -13,6 +14,7 @@ class Element {
   listeners = new Map<string, Listener[]>()
   private capturedPointers = new Set<number>()
   value = ''
+  disabled = false
   private text = ''
   constructor(readonly tagName: string, readonly attributes: Record<string, string> = {}) {}
   get className() { return this.attributes.class || '' }
@@ -167,7 +169,11 @@ async function page(options: { savedToken?: boolean; cookie?: boolean; deferSear
       if (readError || (options.failFirstLoad && requests.length === 1)) throw new Error('offline')
       return response(200, clone(remote))
     }
-    if (path === '/v1/watchlist/replace') {
+    if (path === '/v1/watchlist/monitor') {
+      const body = JSON.parse(init.body!)
+      return response(200, { stars: body.value ? [{ code: body.code }] : [] })
+    }
+    if (path === '/v1/watchlist/replace-all') {
       return new Promise<ReturnType<typeof response>>((resolve, reject) => writes.push({ request, resolve, reject }))
     }
     if (path.startsWith('/v1/watchlist/groups')) {
@@ -233,6 +239,26 @@ async function page(options: { savedToken?: boolean; cookie?: boolean; deferSear
     restoreReads: () => { readError = false },
   }
 }
+
+test('the group count shows the allowance and creation reopens after removing a group', async () => {
+  const p = await page()
+  const full = fixture()
+  full.groups = Array.from({ length: 50 }, (_, i) => ({ id: String(i), name: `Group ${i}`, codes: [] }))
+  p.setRemote(full)
+  p.el('#refresh').dispatch('click')
+  await tick()
+  assert.equal(p.el('#groupCount').textContent, '50 / 50')
+  assert.equal(p.el('#addGroup').disabled, true)
+  assert.equal(p.el('#newGroupName').disabled, true)
+  p.el('#addGroup').dispatch('click')
+  assert.equal(p.mutations.length, 0)
+  p.el('[data-action="del-group"]', p.detail()).dispatch('click')
+  p.mutations[0]!.resolve(response(200, { ...full, groups: full.groups.slice(1) }))
+  await tick()
+  assert.equal(p.el('#groupCount').textContent, '49 / 50')
+  assert.equal(p.el('#addGroup').disabled, false)
+  assert.equal(p.el('#newGroupName').disabled, false)
+})
 
 test('only explicit handles are draggable; operation feedback is outside the hidden login card', async () => {
   const p = await page({ savedToken: true })
@@ -807,4 +833,31 @@ test('the group-end insertion cue is positioned relative to its own drop zone', 
   p.startGroup('a')
   end.dispatch('dragover')
   assert.ok(end.classList.contains('drop-before'))
+})
+
+test('page icon and favicon use the same vector symbol; the brand does not need installed fonts', () => {
+  const html = renderWatchlistPage()
+  const icon = 'data:image/svg+xml,' + encodeURIComponent(symbol)
+  assert.ok(html.includes('<link rel="icon" href="' + icon + '">'))
+  assert.ok(html.includes('<img src="' + icon + '"'))
+  assert.ok(html.includes(wordmark))
+  assert.ok(wordmark.includes('<path') && !wordmark.includes('<text'))
+})
+
+test('clicking the star SVG affects only that security, not the watchlist order', async () => {
+  const p = await page()
+  const star = () => p.el('[data-action="star"]', p.codeRow('a', 'SZ000001'))
+  assert.equal(star().getAttribute('aria-pressed'), 'false')
+  p.el('path', star()).dispatch('click')
+  await tick()
+  assert.equal(star().getAttribute('aria-pressed'), 'true')
+  const req = p.requests.at(-1)!
+  assert.equal(req.path, '/v1/watchlist/monitor')
+  assert.equal(req.headers?.['X-BongoStock-Account'], 'owner')
+  assert.deepEqual(req.body, { action: 'star', code: 'SZ000001', value: true })
+  star().dispatch('click')
+  await tick()
+  assert.equal(star().getAttribute('aria-pressed'), 'false')
+  assert.equal(p.writes.length, 0)
+  assert.equal(p.mutations.length, 0)
 })

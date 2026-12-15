@@ -1,6 +1,6 @@
 # bongostock-gateway
 
-一个供 BongoStock 使用的轻量行情、资讯与视频网关。它不做交易，也不把 Token、妙想 API Key 或 B 站登录凭据写入 Git。服务端内部调用 `stock-api@2.7.3`，为分时和 5 日补充东方财富→腾讯备用数据源，并可选转发东方财富妙想 `news-search`。视频列表、封面、扫码登录和播放均由本网关转发，客户端不直连 B 站。
+一个供 BongoStock 使用的轻量行情、盯盘、资讯与视频网关。它不做交易，也不把 Token、妙想 API Key 或 B 站登录凭据写入 Git。服务端内部调用 `stock-api@2.7.3`，为分时和 5 日补充东方财富→腾讯备用数据源，并可选转发东方财富妙想 `news-search`。视频列表、封面、扫码登录和播放均由本网关转发，客户端不直连 B 站。
 
 ## 当前接口
 
@@ -24,13 +24,14 @@
 
 自选管理：
 
+- `GET /v1/watchlist/monitor`、`POST /v1/watchlist/monitor`：管理星标、盯盘规则、到价提醒和已读位置。客户端离线时网关仍可记录异动。见 [盯盘 API](API.md#星标盯盘)。
 - `GET /v1/watchlist`：读取全部分组与名称映射；带 `?since=<updatedAt>` 且无变化时返回 `{"unchanged":true,"updatedAt":...}`，供客户端增量轮询；
-- `POST /v1/watchlist/replace`：整表覆盖（客户端全量同步用）；需带 `baseUpdatedAt` 做乐观锁，多终端冲突返回 `409` 并附带当前云端状态；
+- `POST /v1/watchlist/replace-all`：整表覆盖（客户端全量同步用）；需带 `baseUpdatedAt` 做乐观锁，多终端冲突返回 `409` 并附带当前云端状态；
 - `POST /v1/watchlist/groups`、`DELETE /v1/watchlist/groups/{id}`：增删分组；
 - `POST /v1/watchlist/groups/{id}/codes`、`DELETE /v1/watchlist/groups/{id}/codes/{code}`：增删股票；
 - `GET /v1/watchlist/backups`、`POST /v1/watchlist/restore`：查看每次写入后的自动快照（最多 10 份）并回滚到其中一份；回滚本身也是一次写入，会推进 `updatedAt` 并同步到客户端；
 - 每个用户有独立的自选文件和备份，结构与桌面客户端一致，添加股票时服务端自动解析证券名称；
-- `GET /watchlist`：无鉴权的自选管理页面，浏览器输入与客户端相同的 Bearer Token 即可增删查，支持拖动分组与组内证券重排，与使用相同 token 的客户端同步。
+- `GET /watchlist`：无鉴权的自选管理页面，浏览器输入与客户端相同的 Bearer Token 即可增删查，支持星标盯盘、拖动分组与组内证券重排，与使用相同 token 的客户端同步。
 
 `/v1/quotes`、`/v1/search`、`/v1/klines` 和 `/v1/trends` 保持 BongoStock 客户端现有调用方式不变。客户端是否使用扩展接口由客户端自行决定。
 
@@ -131,7 +132,7 @@ curl -X POST http://127.0.0.1:8787/v1/klines \
 - 信息流缓存约 10 分钟，每周必看期数目录缓存 12 小时；视频直链与封面地址各缓存约 30 分钟；
 - `/v1/media/*` 使用独立限流桶，配额为每分钟请求数的 20 倍，不与行情争用；
 - 单路 360P 视频约 370 kbps，720P 约 1 Mbps；视频流不设服务端超时，客户端断开时同步断开上游；
-- 自选最多 8 个分组、去重后最多 300 只证券，分组名最长 20 字符；
+- 每位用户最多 50 个自选分组，所有分组合计最多 300 只不同证券，分组名最长 20 字符；
 - HTTP 会暴露请求正文，跨设备部署应使用 HTTPS；
 - HTTPS 可以保护传输内容，但服务器和上游行情源仍能看到请求的证券代码；
 - 上游行情接口的准确性、稳定性和使用许可由使用者自行确认；

@@ -1,3 +1,5 @@
+export const DEFAULT_MAX_BODY_BYTES = 64 * 1024
+
 export interface GatewayConfig {
   host: string
   port: number
@@ -71,7 +73,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     userTokens: parseUserTokens(env.BONGOSTOCK_USER_TOKENS, token),
     requestTimeoutMs: integer(env.BONGOSTOCK_REQUEST_TIMEOUT_MS, 8_000, 1_000, 30_000),
     trustProxy: env.BONGOSTOCK_TRUST_PROXY === 'true',
-    maxBodyBytes: 64 * 1024,
+    maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
     maxCodes: integer(env.BONGOSTOCK_MAX_CODES, 300, 1, 1_000),
     rateLimitPerMinute: integer(env.BONGOSTOCK_RATE_LIMIT_PER_MINUTE, 120, 10, 10_000),
     quoteCacheMs: 5_000,

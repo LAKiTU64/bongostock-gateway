@@ -1,5 +1,7 @@
-// Reuse the desktop app icon without a separate asset request.
-const appIcon = 'data:image/png;base64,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'
+import { symbol, wordmark } from './brand.js'
+import { MAX_WATCHLIST_GROUPS } from './watchlist.js'
+
+const appIcon = 'data:image/svg+xml,' + encodeURIComponent(symbol)
 
 /** Standalone management UI served by GET /watchlist. */
 export function renderWatchlistPage(accountId?: string): string {
@@ -47,8 +49,9 @@ export function renderWatchlistPage(accountId?: string): string {
   .hidden, [hidden] { display: none !important; }
   .wrap { width: min(100% - 64px, 1060px); margin-inline: auto; }
   .masthead { background: var(--surface); border-bottom: 1px solid var(--line); }
-  .brand { display: flex; gap: 10px; align-items: center; height: 60px; font-size: 18px; font-weight: 700; letter-spacing: -.6px; }
-  .brand img { width: 30px; height: 30px; }
+  .brand { display: flex; gap: 8px; align-items: center; height: 60px; }
+  .brand img { width: 30px; height: 30px; border: 1px solid var(--line); border-radius: 7px; }
+  .brand svg { display: block; width: 106px; fill: currentColor; }
   main.wrap { padding-block: 36px 64px; }
   .page-heading, .panel-heading, .tools, .group-select, .create-group, .stock-search { display: flex; align-items: center; }
   .page-heading, .panel-heading { justify-content: space-between; gap: 12px; }
@@ -85,11 +88,14 @@ export function renderWatchlistPage(accountId?: string): string {
   .group-title { display: flex; gap: 10px; align-items: baseline; min-width: 0; }
   .stock-search { gap: 8px; }
   .search-area { padding: 0 20px 18px; }
-  .stock-head, .stock-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) minmax(86px, 24%) 36px; gap: 8px; align-items: center; padding-inline: 14px; }
+  .stock-head, .stock-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) minmax(86px, 24%) 30px 36px; gap: 8px; align-items: center; padding-inline: 14px; }
   .stock-head { min-height: 33px; color: var(--muted); background: var(--subtle); border-block: 1px solid var(--line); font-size: 12px; }
   .stock-head span:first-child { grid-column: 2; }
   .stock-row { position: relative; min-height: 51px; padding-block: 3px; }
   .stock-row + .stock-row { border-top: 1px solid var(--line); }
+  .watch-star { background: none; padding: 4px; border: 0; color: var(--muted); display: grid; place-items: center; }
+  .watch-star:hover, .watch-star[aria-pressed="true"] { color: var(--accent); }
+  .watch-star[aria-pressed="true"] svg { fill: currentColor; }
   .stock-row .stock-name { font-weight: 550; }
   .stock-code { color: var(--muted); font: 13px/1.4 "SFMono-Regular", Consolas, "Liberation Mono", monospace; white-space: nowrap; }
   .drag-handle, .remove { display: inline-grid; place-items: center; flex: none; width: 30px; height: 34px; padding: 0; color: var(--muted); border: 0; border-radius: 6px; background: transparent; }
@@ -124,7 +130,7 @@ export function renderWatchlistPage(accountId?: string): string {
     .workspace { grid-template-columns: minmax(0, 1fr); gap: 14px; }
     .panel-heading { min-height: 55px; padding: 12px 14px; }
     .search-area { padding: 0 14px 14px; }
-    .stock-head, .stock-row { grid-template-columns: 26px minmax(0, 1fr) 76px 32px; gap: 5px; padding-inline: 8px; }
+    .stock-head, .stock-row { grid-template-columns: 26px minmax(0, 1fr) 76px 26px 32px; gap: 5px; padding-inline: 8px; }
     .stock-code { font-size: 12px; }
   }
   @media (pointer: coarse) {
@@ -136,7 +142,7 @@ export function renderWatchlistPage(accountId?: string): string {
 </head>
 <body>
 <header class="masthead">
-  <div class="wrap brand"><img src="${appIcon}" width="30" height="30" alt=""><span>BongoStock</span></div>
+  <div class="wrap brand"><img src="${appIcon}" width="30" height="30" alt=""><span role="img" aria-label="BongoStock">${wordmark}</span></div>
 </header>
 <main class="wrap">
   <header class="page-heading">
@@ -173,7 +179,9 @@ export function renderWatchlistPage(accountId?: string): string {
 
 <script>
 (function () {
+  var maxGroups = ${MAX_WATCHLIST_GROUPS}
   var account = ${JSON.stringify(accountId ?? null).replace(/</gu, '\\u003c')}
+  var stars = []
   var state = { token: '', data: null }
   var tokenInput = document.getElementById('token')
   var app = document.getElementById('app')
@@ -301,7 +309,9 @@ export function renderWatchlistPage(accountId?: string): string {
     clearDrag()
     setMsg('加载中…', true)
     try {
-      acceptState(await api('GET', '/v1/watchlist'))
+      var loaded = await api('GET', '/v1/watchlist')
+      stars = loaded.stars || []
+      acceptState(loaded)
       confirmed = copy(state.data)
       needsRefresh = false
       render()
@@ -330,15 +340,17 @@ export function renderWatchlistPage(accountId?: string): string {
     try {
       var response = await api(method, path, body)
       acceptState(response, selectNewGroup && revision === searchRevision)
+      stars = stars.filter(function (c) { return state.data.groups.some(function (g) { return g.codes.includes(c) }) })
       confirmed = copy(state.data)
       render()
       setMsg('已保存', true)
       return true
     } catch (error) {
       if (handleUnauthorized(error)) return false
-      // Structured 400 validation errors are returned before any write. Keep the
+      // Structured validation errors are returned before any write. Keep the
       // user's input editable; uncertain outcomes still require a cloud refresh.
-      var rejected = error.status === 400 && error.data && typeof error.data.error === 'string' && error.data.error.length > 0
+      var rejected = error.data && (error.data.code === 'watchlist_group_limit'
+        || (error.status === 400 && typeof error.data.error === 'string' && error.data.error.length > 0))
       needsRefresh = !rejected
       setMsg('操作失败：' + error.message + (rejected ? '' : '；请刷新确认云端数据'), false)
       return false
@@ -359,7 +371,9 @@ export function renderWatchlistPage(accountId?: string): string {
         + '<button type="button" class="group-select" data-action="select-group" data-id="' + id + '" aria-current="' + active + '">'
         + '<span class="group-name">' + esc(group.name) + '</span><span class="group-count">' + group.codes.length + '</span></button></li>'
     })
-    document.getElementById('groupCount').textContent = groups.length + ' 组'
+    document.getElementById('groupCount').textContent = groups.length + ' / ' + maxGroups
+    document.getElementById('newGroupName').disabled = groups.length >= maxGroups
+    document.getElementById('addGroup').disabled = groups.length >= maxGroups
     document.getElementById('groupList').innerHTML = list.join('') + '<li class="drop-end" data-drop="group-end" aria-hidden="true"></li>'
     if (groupOrderOnly) return
     var detail = document.getElementById('groupDetail')
@@ -373,9 +387,12 @@ export function renderWatchlistPage(accountId?: string): string {
     var rows = current.codes.map(function (code) {
       var escapedCode = esc(code)
       var stockName = esc(names[code] || '')
+      var starred = stars.includes(code)
       return '<li class="stock-row" data-action="code-row" data-drop="code" data-id="' + id + '" data-code="' + escapedCode + '">'
         + '<span class="drag-handle" draggable="true" data-drag="code" title="拖动证券" aria-label="拖动' + escapedCode + '"></span>'
         + '<span class="stock-name">' + (stockName || '—') + '</span><span class="stock-code">' + escapedCode + '</span>'
+        + '<button type="button" class="watch-star" data-action="star" data-id="' + id + '" data-code="' + escapedCode + '" aria-pressed="' + starred + '" aria-label="' + (starred ? '取消星标 ' : '星标盯盘 ') + escapedCode + '" title="' + (starred ? '取消星标' : '星标盯盘') + '">'
+        + '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-linejoin="round" stroke-width="1.7" fill="none"><path d="M12 2.5 15 9l7 1-5 5 1.2 7L12 18.5 5.8 22 7 15l-5-5 7-1Z"/></svg></button>'
         + '<button type="button" class="remove" data-action="del-code" data-id="' + id + '" data-code="' + escapedCode
         + '" title="从分组移除" aria-label="移除' + (stockName ? stockName + ' ' : '') + escapedCode + '">✕</button></li>'
     })
@@ -591,7 +608,7 @@ export function renderWatchlistPage(accountId?: string): string {
       while (orderQueue.length) {
         // Each gesture owns a snapshot; only the acknowledged revision feeds the next write.
         var groups = orderQueue.shift()
-        var data = checkedState(await api('POST', '/v1/watchlist/replace', {
+        var data = checkedState(await api('POST', '/v1/watchlist/replace-all', {
           groups: groups, baseUpdatedAt: confirmed.updatedAt
         }))
         confirmed = copy(data)
@@ -704,6 +721,7 @@ export function renderWatchlistPage(accountId?: string): string {
   }
 
   async function addGroup() {
+    if (document.getElementById('addGroup').disabled) return
     var input = document.getElementById('newGroupName')
     var name = input.value.trim()
     if (!name) { setMsg('请输入分组名称', false); return }
@@ -737,7 +755,20 @@ export function renderWatchlistPage(accountId?: string): string {
     if (action === 'select-group') { selectGroup(id); return }
     if (id !== selectedGroupId) return
     var code = button.getAttribute('data-code')
-    if (action === 'del-group') {
+    if (action === 'star') {
+      if (!canEdit(false)) return
+      var value = !stars.includes(code)
+      if (!value && !confirm('取消星标并移除该证券的到价提醒？')) return
+      busy = true
+      try {
+        var result = await api('POST', '/v1/watchlist/monitor', { action: 'star', code: code, value: value })
+        stars = result.stars.map(function (entry) { return entry.code })
+        render()
+        setMsg('', true)
+      } catch (error) {
+        if (!handleUnauthorized(error)) setMsg(error.message, false)
+      } finally { busy = false }
+    } else if (action === 'del-group') {
       var group = findGroup(id)
       if (!group || !canEdit(false)) return
       var consequence = group.codes.length ? '组内 ' + group.codes.length + ' 只证券将随分组移除。' : ''

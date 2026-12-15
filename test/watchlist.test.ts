@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import test from 'node:test'
 
-import { WatchlistStore, MAX_WATCHLIST_GROUPS, MAX_WATCHLIST_SIZE } from '../src/watchlist.js'
+import { WatchlistStore, MAX_WATCHLIST_SIZE } from '../src/watchlist.js'
 
 async function withStore(run: (store: WatchlistStore, dir: string) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), 'bongostock-watchlist-'))
@@ -83,10 +83,120 @@ test('enforces group name rules', async () => {
     await store.addGroup('自选股')
     await assert.rejects(() => store.addGroup('自选股'), /同名分组/)
 
-    for (let index = 0; index < MAX_WATCHLIST_GROUPS - 1; index += 1) {
-      await store.addGroup(`分组${index}`)
+    const longName = '测'.repeat(24)
+    const state = await store.addGroup(longName)
+    assert.equal(state.groups.at(-1)?.name, longName.slice(0, 20))
+  })
+})
+
+test('creates, replaces, reloads and restores groups past the eighth', async () => {
+  await withStore(async (store, dir) => {
+    for (let index = 0; index < 24; index += 1) await store.addGroup(`分组${index + 1}`)
+    const all = await store.getState()
+    assert.equal(all.groups.length, 24)
+    const last = all.groups[23]!
+    const withCode = await store.addCode(last.id, 'SH600036')
+    const reordered = [...withCode.groups].reverse()
+    const saved = await store.replaceGroups(reordered, withCode.updatedAt)
+    assert.deepEqual(saved.groups, reordered)
+
+    const reloaded = new WatchlistStore(join(dir, 'watchlist.json'), async () => undefined)
+    assert.deepEqual(await reloaded.getState(), saved)
+    const backups = await reloaded.listBackups()
+    assert.deepEqual(backups[0]?.groups, reordered)
+    const removed = await reloaded.removeGroup(last.id)
+    assert.equal(removed.groups.length, 23)
+    const restored = await reloaded.restore(saved.updatedAt)
+    assert.deepEqual(restored.groups, reordered)
+    assert.equal(restored.names.SH600036, '招商银行')
+  })
+})
+
+test('an oversized existing file stays intact and can be reduced, but restore cannot reintroduce excess groups', async () => {
+  await withStore(async (store, dir) => {
+    const groups = Array.from({ length: 53 }, (_, i) => ({ id: String(i), name: `组${i + 1}`, codes: [] }))
+    const saved = { version: 1, updatedAt: 10, groups, names: {} }
+    await writeFile(join(dir, 'watchlist.json'), JSON.stringify(saved))
+    assert.deepEqual(await store.getState(), saved)
+    const sorted = await store.replaceGroups([...groups].reverse(), saved.updatedAt)
+    assert.equal(sorted.groups.length, 53)
+    const reduced = await store.removeGroup(sorted.groups[0]!.id)
+    assert.equal(reduced.groups.length, 52)
+    await assert.rejects(store.addGroup('不可再增'), /50 个分组/)
+    const fifty = await store.replaceGroups(reduced.groups.slice(0, 50), reduced.updatedAt)
+    const backups = await store.listBackups()
+    await assert.rejects(store.restore(sorted.updatedAt), /50 个分组/)
+    assert.deepEqual(await store.getState(), fifty)
+    assert.deepEqual(await store.listBackups(), backups)
+  })
+})
+
+test('concurrent changes on a cold store produce ordered, distinct, durable snapshots', async () => {
+  await withStore(async (store, dir) => {
+    const requests = Array.from({ length: 12 }, (_, i) => store.addGroup(`分组${i}`))
+    const replies = await Promise.all(requests)
+    assert.deepEqual(replies.map(state => state.groups.length), Array.from({ length: 12 }, (_, i) => i + 1))
+    const reopened = new WatchlistStore(join(dir, 'watchlist.json'), async () => undefined)
+    assert.deepEqual(await reopened.getState(), replies[11])
+    const snapshots = await reopened.listBackups()
+    for (const [i, snapshot] of snapshots.entries()) {
+      assert.equal(snapshot.updatedAt, replies[11 - i]?.updatedAt)
+      assert.deepEqual(snapshot.groups, replies[11 - i]?.groups)
     }
-    await assert.rejects(() => store.addGroup('超出的分组'), /最多创建/)
+    const duplicate = await Promise.allSettled([reopened.addGroup('新组'), reopened.addGroup('新组')])
+    assert.equal(duplicate.filter(r => r.status === 'fulfilled').length, 1)
+    const { groups } = await reopened.getState()
+    const deletions = await Promise.allSettled(groups.map(group => reopened.removeGroup(group.id)))
+    assert.equal(deletions.filter(r => r.status === 'rejected').length, 1)
+    assert.equal((await reopened.getState()).groups.length, 1)
+  })
+})
+
+test('a write that started on eight groups cannot erase a concurrent ninth group during name lookup', async () => {
+  await withStore(async (store, dir) => {
+    const original = Array.from({ length: 8 }, (_, i) => ({ id: String(i), name: `组${i}`, codes: [] as string[] }))
+    const saved = await store.replaceGroups(original)
+    const signals = new EventEmitter()
+    const reloaded = new WatchlistStore(join(dir, 'watchlist.json'), async () => {
+      const resume = once(signals, 'resume')
+      signals.emit('lookup')
+      await resume
+      return '上证指数'
+    })
+    original[0]!.codes.push('SH000001')
+    const lookup = once(signals, 'lookup')
+    const write = reloaded.replaceGroups(original, saved.updatedAt, 'legacy')
+    await lookup
+    const newer = await reloaded.addGroup('第九组')
+    signals.emit('resume')
+    await assert.rejects(write, /升级客户端/)
+    assert.deepEqual(await reloaded.getState(), newer)
+  })
+})
+
+test('enforces the full-sync byte budget for incremental Web edits without truncating existing files', async () => {
+  await withStore(async (_store, dir) => {
+    const groups = Array.from({ length: 12 }, (_, i) => ({
+      id: String(i), name: `分组${i}`, codes: i === 0 ? ['SH600036'] : [],
+    }))
+    const bytes = Buffer.byteLength(JSON.stringify({ groups, baseUpdatedAt: Date.now() }))
+    const path = join(dir, 'watchlist.json')
+    const open = (limit: number) => new WatchlistStore(path, async () => undefined, limit)
+    const store = open(bytes)
+    const saved = await store.replaceGroups(groups)
+    const history = await store.listBackups()
+    await assert.rejects(store.addGroup('新增'), /同步容量/)
+    await assert.rejects(store.addCode('1', 'SH600036'), /同步容量/)
+    assert.deepEqual(await store.getState(), saved)
+    assert.deepEqual(await open(bytes).listBackups(), history)
+
+    const smallerBudget = open(bytes - 100)
+    assert.deepEqual(await smallerBudget.getState(), saved)
+    assert.equal((await smallerBudget.removeGroup('11')).groups.length, 11)
+    await assert.rejects(smallerBudget.addGroup('新增'), /同步容量/)
+    const compact = await smallerBudget.replaceGroups(groups.slice(0, 6))
+    assert.equal(compact.groups.length, 6)
+    assert.equal((await open(bytes - 100).getState()).groups.length, 6)
   })
 })
 
@@ -126,7 +236,6 @@ test('deduplicates codes across groups up to the size limit', async () => {
 
 test('tolerates a corrupt file by starting empty', async () => {
   await withStore(async (store, dir) => {
-    const { writeFile } = await import('node:fs/promises')
     await writeFile(join(dir, 'watchlist.json'), '{not valid json', 'utf8')
     const state = await store.getState()
     assert.deepEqual(state.groups, [])
@@ -134,7 +243,6 @@ test('tolerates a corrupt file by starting empty', async () => {
 })
 
 test('rolls back memory state when persist fails', async () => {
-  const { writeFile } = await import('node:fs/promises')
   const dir = await mkdtemp(join(tmpdir(), 'bongostock-watchlist-ro-'))
   // Occupy the parent path with a regular file so mkdir fails with ENOTDIR
   // even when running as root (chmod-based read-only dirs do not stop root).
@@ -143,11 +251,11 @@ test('rolls back memory state when persist fails', async () => {
   const store = new WatchlistStore(join(blocker, 'watchlist.json'), async () => undefined)
   await assert.rejects(() => store.addGroup('自选股'), /EEXIST|ENOTDIR|file already exists|not a directory/i)
   // The failed mutation must not be visible, and a later write must still work.
-  const dir2 = join(dir, 'ok')
-  const store2 = new WatchlistStore(join(dir2, 'watchlist.json'), async () => undefined)
-  await store2.addGroup('自选股')
-  const after = await store2.addGroup('第二个组')
-  assert.equal(after.groups.length, 2)
+  assert.deepEqual((await store.getState()).groups, [])
+  assert.deepEqual(await store.listBackups(), [])
+  await rm(blocker)
+  const after = await store.addGroup('自选股')
+  assert.equal(after.groups.length, 1)
   await rm(dir, { recursive: true, force: true })
 })
 
@@ -230,7 +338,6 @@ test('replace allows overwriting an empty cloud state regardless of baseUpdatedA
 
 test('legacy file without updatedAt loads as zero', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'bongostock-watchlist-legacy-'))
-  const { writeFile } = await import('node:fs/promises')
   await writeFile(join(dir, 'watchlist.json'), JSON.stringify({ version: 1, groups: [], names: {} }), 'utf8')
   const store = new WatchlistStore(join(dir, 'watchlist.json'), async () => undefined)
   const state = await store.getState()

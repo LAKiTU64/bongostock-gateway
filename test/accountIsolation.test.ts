@@ -99,6 +99,56 @@ test('the original files belong only to the owner; other accounts persist across
   })
 })
 
+test('legacy sync cannot discard groups beyond eight and current clients can explicitly remove them', async t => {
+  await serve(await environment(t), async base => {
+    const auth = bearer(owner)
+    const groups = Array.from({ length: 12 }, (_, i) => ({ id: String(i), name: `Group ${i + 1}`, codes: [] }))
+    const seeded = await post(base, '/v1/watchlist/replace-all', auth, { groups })
+    assert.equal(seeded.status, 200)
+    const ordered = [...groups].reverse()
+    const reorder = await post(base, '/v1/watchlist/replace', auth, { groups: ordered, baseUpdatedAt: (await seeded.json()).updatedAt })
+    assert.equal(reorder.status, 200)
+    const saved = await reorder.json()
+    assert.deepEqual(saved.groups, ordered)
+    const smaller = { groups: ordered.slice(0, 8), baseUpdatedAt: saved.updatedAt }
+
+    const legacy = await post(base, '/v1/watchlist/replace', auth, smaller)
+    assert.equal(legacy.status, 422)
+    assert.match((await legacy.json()).error, /升级客户端/)
+    assert.deepEqual(await (await get(base, '/v1/watchlist', auth)).json(), saved)
+
+    const updated = await post(base, '/v1/watchlist/replace-all', auth, smaller)
+    assert.equal(updated.status, 200)
+    assert.deepEqual((await updated.json()).groups, smaller.groups)
+  })
+})
+
+test('concurrent creation admits the fiftieth group once; both full-sync routes reject excess without saving', async t => {
+  const env = await environment(t)
+  const auth = bearer(owner)
+  const groups = Array.from({ length: 49 }, (_, i) => ({ id: String(i), name: `组${i + 1}`, codes: [] }))
+  await serve(env, async base => {
+    assert.equal((await post(base, '/v1/watchlist/replace-all', auth, { groups })).status, 200)
+    const responses = await Promise.all(['甲', '乙'].map(name => post(base, '/v1/watchlist/groups', auth, { name })))
+    assert.deepEqual(responses.map(r => r.status).sort(), [200, 422])
+    assert.equal((await responses.find(r => r.status === 422)!.json()).code, 'watchlist_group_limit')
+    const fifty = await responses.find(r => r.status === 200)!.json()
+    assert.equal(fifty.groups.length, 50)
+    const extra = { id: '51', name: '第51组', codes: [] }
+    const backups = await (await get(base, '/v1/watchlist/backups', auth)).json()
+    for (const path of ['replace-all', 'replace']) {
+      const refused = await post(base, '/v1/watchlist/' + path, auth, { groups: [...fifty.groups, extra], baseUpdatedAt: fifty.updatedAt })
+      assert.equal(refused.status, 422)
+      assert.equal((await refused.json()).code, 'watchlist_group_limit')
+    }
+    assert.deepEqual(await (await get(base, '/v1/watchlist', auth)).json(), fifty)
+    assert.deepEqual(await (await get(base, '/v1/watchlist/backups', auth)).json(), backups)
+  })
+  await serve(env, async base => {
+    assert.equal((await (await get(base, '/v1/watchlist', auth)).json()).groups.length, 50)
+  })
+})
+
 test('the browser tab stays bound to its original account when another handoff replaces the cookie', async t => {
   await serve(await environment(t), async base => {
     const ownerCookie = await webSession(base, owner, 'owner')
@@ -172,5 +222,32 @@ test('two active QR logins, private Bili endpoints, media and logout use the req
     assert.deepEqual(await (await get(base, '/v1/bili/status', bearer(guest))).json(), { logged: false })
     assert.deepEqual(await (await get(base, '/v1/bili/status', bearer(owner))).json(), firstStatus)
     assert.equal(await (await get(base, stream + '&token=' + owner, {})).text(), first.key)
+  })
+})
+
+test('monitor follows the authenticated account, never the code or a stale web tab', async t => {
+  const env = await environment(t)
+  const path = '/v1/watchlist/monitor'
+  const code = 'SH600703'
+  await serve(env, async base => {
+    const headers = bearer(guest)
+    assert.equal((await get(base, path, {})).status, 401)
+    for (const token of [owner, guest]) {
+      const res = await post(base, '/v1/watchlist/replace-all', bearer(token), { groups: [{ id: 'one', name: 'one', codes: [code] }] })
+      assert.equal(res.status, 200)
+    }
+    const session = await webSession(base, guest, 'guest')
+    const star = { action: 'star', code, value: true }
+    assert.notEqual((await post(base, path, { ...session, 'x-bongostock-account': 'owner' }, star)).status, 200)
+    assert.equal((await post(base, path, { ...session, 'x-bongostock-account': 'guest' }, star)).status, 200)
+    assert.equal((await post(base, path, headers, { action: 'settings', key: 'quiet', value: true })).status, 200)
+    assert.deepEqual((await (await get(base, '/v1/watchlist', headers)).json()).stars, [code])
+    const brief = await (await get(base, path + '?brief=1', headers)).json()
+    assert.deepEqual(brief, { count: 1, seq: 0, read: 0, quiet: true, latest: 0 })
+    const other = await (await get(base, path, bearer(owner))).json()
+    assert.deepEqual(other.stars, [])
+    assert.equal(other.quiet, false)
+    assert.equal((await localFetch(base + '/v1/watchlist/groups/one/codes/' + code, { method: 'DELETE', headers })).status, 200)
+    assert.deepEqual((await (await get(base, path, headers)).json()).stars, [])
   })
 })

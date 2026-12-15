@@ -34,6 +34,7 @@ import {
   RequestValidationError,
 } from './validation.js'
 import { WatchlistError, type WatchlistStore } from './watchlist.js'
+import type { Monitor } from './monitor.js'
 import { renderWatchlistPage } from './web.js'
 
 interface RateWindow { startedAt: number, count: number }
@@ -136,6 +137,7 @@ async function pipeMedia(response: ServerResponse, upstream: MediaUpstream) {
 }
 
 interface AccountServices {
+  monitor?: Monitor
   watchlist?: WatchlistStore | undefined
   feedProvider?: FeedProvider | undefined
   mediaProvider?: MediaProvider | undefined
@@ -246,7 +248,7 @@ export function createGatewayServer(
         json(response, 401, { error: 'unauthorized' })
         return
       }
-      const { watchlist, feedProvider, mediaProvider, biliAuth, biliHistory, biliFavorites } = account.services
+      const { watchlist, monitor, feedProvider, mediaProvider, biliAuth, biliHistory, biliFavorites } = account.services
 
       const address = clientAddress(request, config.trustProxy)
       // 视频播放会随进度拖动产生大量 Range 请求，单独计一份配额，免得挤占行情请求。
@@ -291,6 +293,7 @@ export function createGatewayServer(
             adjusts: ['none', 'qfq', 'hfq'],
           },
           watchlist: watchlist !== undefined,
+          ...(monitor && { monitor: true }),
         })
         return
       }
@@ -452,6 +455,19 @@ export function createGatewayServer(
         return
       }
 
+      if (path === '/v1/watchlist/monitor' && (method === 'GET' || method === 'POST')) {
+        if (!monitor) {
+          json(response, 501, { error: '盯盘服务未启用' })
+          return
+        }
+        if (method === 'POST') {
+          await monitor.change(parseObject(await readJson(request, config.maxBodyBytes)))
+        }
+        const since = Number(url.searchParams.get('since') ?? -1)
+        json(response, 200, await monitor.snapshot(url.searchParams.get('brief') === '1', since))
+        return
+      }
+
       if (path === '/v1/watchlist' && method === 'GET') {
         if (!watchlist) {
           json(response, 501, { error: '自选服务未启用' })
@@ -463,7 +479,8 @@ export function createGatewayServer(
           json(response, 200, { unchanged: true, updatedAt: state.updatedAt })
           return
         }
-        json(response, 200, state)
+        const tracked = await monitor?.reconcile().catch(() => [])
+        json(response, 200, tracked?.length ? { ...state, stars: tracked.map(t => t.code) } : state)
         return
       }
 
@@ -476,6 +493,12 @@ export function createGatewayServer(
         return
       }
 
+      const sendList = async (result: Promise<unknown>) => {
+        const state = await result
+        if (monitor) await monitor.reconcile().catch(() => console.error('monitor: reconciliation failed'))
+        json(response, 200, state)
+      }
+
       const deleteGroup = /^\/v1\/watchlist\/groups\/([^/]+)$/.exec(path)
       const deleteCode = /^\/v1\/watchlist\/groups\/([^/]+)\/codes\/([^/]+)$/.exec(path)
 
@@ -484,7 +507,7 @@ export function createGatewayServer(
           json(response, 501, { error: '自选服务未启用' })
           return
         }
-        json(response, 200, await watchlist.removeCode(decodeURIComponent(deleteCode[1]!), decodeURIComponent(deleteCode[2]!)))
+        await sendList(watchlist.removeCode(decodeURIComponent(deleteCode[1]!), decodeURIComponent(deleteCode[2]!)))
         return
       }
 
@@ -493,7 +516,7 @@ export function createGatewayServer(
           json(response, 501, { error: '自选服务未启用' })
           return
         }
-        json(response, 200, await watchlist.removeGroup(decodeURIComponent(deleteGroup[1]!)))
+        await sendList(watchlist.removeGroup(decodeURIComponent(deleteGroup[1]!)))
         return
       }
 
@@ -514,11 +537,11 @@ export function createGatewayServer(
           json(response, 400, { error: '缺少有效的 updatedAt' })
           return
         }
-        json(response, 200, await watchlist.restore(updatedAt))
+        await sendList(watchlist.restore(updatedAt))
         return
       }
 
-      if (path === '/v1/watchlist/replace') {
+      if (path === '/v1/watchlist/replace-all' || path === '/v1/watchlist/replace') {
         if (!watchlist) {
           json(response, 501, { error: '自选服务未启用' })
           return
@@ -527,7 +550,8 @@ export function createGatewayServer(
           ? body.baseUpdatedAt
           : undefined
         try {
-          json(response, 200, await watchlist.replaceGroups(body.groups, baseUpdatedAt))
+          const format = path === '/v1/watchlist/replace-all' ? 'all' : 'legacy'
+          await sendList(watchlist.replaceGroups(body.groups, baseUpdatedAt, format))
         } catch (error) {
           if (error instanceof WatchlistError && error.statusCode === 409) {
             json(response, 409, { error: error.message, ...await watchlist.getState() })
@@ -543,7 +567,7 @@ export function createGatewayServer(
           json(response, 501, { error: '自选服务未启用' })
           return
         }
-        json(response, 200, await watchlist.addGroup(String(body.name ?? '')))
+        await sendList(watchlist.addGroup(String(body.name ?? '')))
         return
       }
 
@@ -553,7 +577,7 @@ export function createGatewayServer(
           json(response, 501, { error: '自选服务未启用' })
           return
         }
-        json(response, 200, await watchlist.addCode(decodeURIComponent(addCode[1]!), String(body.code ?? '')))
+        await sendList(watchlist.addCode(decodeURIComponent(addCode[1]!), String(body.code ?? '')))
         return
       }
 
@@ -622,7 +646,7 @@ export function createGatewayServer(
         response.destroy()
         return
       }
-      json(response, detail.statusCode, { error: detail.message })
+      json(response, detail.statusCode, { error: detail.message, code: error instanceof WatchlistError ? error.code : undefined })
     }
   })
 

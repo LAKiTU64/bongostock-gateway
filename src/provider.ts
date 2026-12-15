@@ -57,7 +57,7 @@ export function createMediaProvider(config: GatewayConfig, cookieProvider?: () =
   return new BiliMediaProvider(config.requestTimeoutMs, config.mediaPlayurlCacheMs, config.mediaCoverCacheMs, fetch, cookieProvider)
 }
 
-export function createWatchlistStore(file: string): WatchlistStore {
+export function createWatchlistStore(file: string, maxBodyBytes: number): WatchlistStore {
   const stockApi = new StockApiProvider()
   return new WatchlistStore(file, async (code) => {
     try {
@@ -66,5 +66,5 @@ export function createWatchlistStore(file: string): WatchlistStore {
     } catch {
       return undefined
     }
-  })
+  }, maxBodyBytes)
 }

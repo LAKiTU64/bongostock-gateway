@@ -87,7 +87,9 @@ BongoStock 批量报价接口，固定使用自动数据源：
 
 ### `POST /v1/trends`
 
-请求：`{ "code": "SH000001", "days": 1 }`，`days` 可为 `1` 或 `5`。响应：`{ "data": { "code", "name", "preClose", "points", "source" } }`。
+请求：`{ "code": "SH000001", "days": 1 }`，`days` 可为 `1` 或 `5`。响应：`{ "data": { "code", "name", "preClose", "points", "source", "volumeMode": "minute" } }`。
+
+沪深分时按交易时间（UTC+8）升序返回，每日 09:30–11:30、13:01–15:00，最多 241 个点。09:30 为开盘成交，13:01 为午后第一分钟。两种来源的 `volume` 均为该分钟成交量（手），`amount` 为该分钟成交额（元），不是当日累计值。无法确定的值为 `null`，零成交为 `0`。无需再次差分。
 
 ### `POST /v1/klines`
 

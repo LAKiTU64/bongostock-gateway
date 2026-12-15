@@ -1,5 +1,6 @@
 import { TtlCache } from '../cache.js'
 import type { TrendPoint, TrendSeries } from '../types.js'
+import { turnover } from './turnover.js'
 
 const EASTMONEY_HISTORY = 'https://push2his.eastmoney.com/api/qt/stock/trends2/get'
 const EASTMONEY_LIVE = [
@@ -52,8 +53,8 @@ function eastmoneyPoint(raw: string): TrendPoint[] {
     close: closeValue,
     high: positive(high, closeValue),
     low: positive(low, closeValue),
-    volume: finite(volume),
-    amount: finite(amount),
+    volume: turnover(volume),
+    amount: turnover(amount),
     average: positive(average, closeValue),
   }]
 }
@@ -66,8 +67,8 @@ function tencentPoint(date: string, raw: string): TrendPoint[] {
     ? `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}`
     : date
   const time = rawTime.length === 4 ? `${rawTime.slice(0, 2)}:${rawTime.slice(2, 4)}` : rawTime
-  const volumeValue = finite(volume)
-  const amountValue = finite(amount)
+  const volumeValue = turnover(volume)
+  const amountValue = turnover(amount)
   return [{
     timestamp: `${normalizedDate} ${time}`,
     date: normalizedDate,
@@ -78,8 +79,47 @@ function tencentPoint(date: string, raw: string): TrendPoint[] {
     low: close,
     volume: volumeValue,
     amount: amountValue,
-    average: volumeValue > 0 ? amountValue / (volumeValue * 100) : close,
+    // Compute VWAP from the totals, before converting them to minute values.
+    average: volumeValue && amountValue ? amountValue / (volumeValue * 100) : close,
   }]
+}
+
+// 09:30 is the opening print. 13:00 repeats the lunch boundary; the next
+// trade belongs to 13:01. Exclude after-hours prints from the day session.
+function sessionMinute(time: string) {
+  if (!/^\d{2}:[0-5]\d$/.test(time)) return -1
+  const minutes = Number(time.slice(0, 2)) * 60 + Number(time.slice(3))
+  if (minutes >= 570 && minutes <= 690) return minutes - 570
+  if (minutes > 780 && minutes <= 900) return minutes - 780 + 120
+  return -1
+}
+
+function tradingPoints(rows: TrendPoint[]) {
+  const unique = new Map<string, TrendPoint>()
+  for (const point of rows) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(point.date) && sessionMinute(point.time) >= 0)
+      unique.set(point.timestamp, point)
+  }
+  return [...unique.values()].sort((a, b) => a.timestamp.localeCompare(b.timestamp))
+}
+
+function delta(current: number | null, previous: number | null) {
+  return current !== null && previous !== null && current >= previous ? current - previous : null
+}
+
+function minutePoint(point: TrendPoint, index: number, points: TrendPoint[]): TrendPoint {
+  const minute = sessionMinute(point.time)
+  if (minute === 0) return point
+  const prev = points[index - 1]
+  // A missing baseline would put several minutes (or a whole day) in one bar.
+  if (prev?.date !== point.date || sessionMinute(prev.time) !== minute - 1)
+    return { ...point, volume: null, amount: null }
+  const amount = delta(point.amount, prev.amount)
+  return {
+    ...point,
+    volume: delta(point.volume, prev.volume),
+    amount: amount === null ? null : Math.round(amount * 100) / 100,
+  }
 }
 
 async function fetchText(url: URL, deadline: number) {
@@ -136,7 +176,7 @@ async function fetchEastmoney(code: string, days: 1 | 5, deadline: number): Prom
   for (const url of eastmoneyUrls(days, query)) {
     try {
       const payload = JSON.parse(await fetchText(url, deadline)) as EastmoneyPayload
-      const points = (payload.data?.trends ?? []).flatMap(eastmoneyPoint)
+      const points = tradingPoints((payload.data?.trends ?? []).flatMap(eastmoneyPoint))
       if (!points.length) throw new Error('东方财富暂无分时数据')
       return {
         code,
@@ -144,6 +184,7 @@ async function fetchEastmoney(code: string, days: 1 | 5, deadline: number): Prom
         preClose: finite(payload.data?.preClose),
         points,
         source: 'eastmoney',
+        volumeMode: 'minute',
       }
     } catch (error) {
       lastError = error
@@ -153,9 +194,9 @@ async function fetchEastmoney(code: string, days: 1 | 5, deadline: number): Prom
 }
 
 function parseTencentPayload(text: string) {
-  const separator = text.indexOf('=')
-  if (separator < 0) throw new Error('腾讯行情返回格式异常')
-  return JSON.parse(text.slice(separator + 1)) as TencentPayload
+  // minute/query returns JSON; day/query may prefix it with the _var assignment.
+  const json = text.trim().replace(/^(?:var\s+)?[\w$]+\s*=\s*/, '').replace(/;$/, '')
+  return JSON.parse(json) as TencentPayload
 }
 
 async function fetchTencent(code: string, days: 1 | 5, deadline: number): Promise<TrendSeries> {
@@ -168,11 +209,9 @@ async function fetchTencent(code: string, days: 1 | 5, deadline: number): Promis
   const security = payload.data?.[apiCode]
   if (!security) throw new Error('腾讯行情暂无分时数据')
   const data = security.data
-  const points = days === 1
-    ? (data && !Array.isArray(data) ? (data.data ?? []).flatMap(row => tencentPoint(data.date ?? '', row)) : [])
-    : (data && Array.isArray(data)
-        ? data.flatMap(day => (day.data ?? []).flatMap(row => tencentPoint(day.date ?? '', row)))
-        : []).sort((left, right) => left.timestamp.localeCompare(right.timestamp))
+  const sessions = Array.isArray(data) ? data : data ? [data] : []
+  const rows = sessions.flatMap(day => (day.data ?? []).flatMap(row => tencentPoint(day.date ?? '', row)))
+  const points = tradingPoints(rows).map(minutePoint)
   if (!points.length) throw new Error('腾讯行情暂无分时数据')
   const quote = security.qt?.[apiCode]
   // Tencent has no real average price for indices: its volume/amount cover the
@@ -189,6 +228,7 @@ async function fetchTencent(code: string, days: 1 | 5, deadline: number): Promis
     preClose: finite(quote?.[4]),
     points: normalizedPoints,
     source: 'tencent',
+    volumeMode: 'minute',
   }
 }
 
@@ -204,7 +244,8 @@ export class TrendProvider {
     let result: TrendSeries
     const deadline = Date.now() + this.timeoutMs
     try {
-      result = await fetchEastmoney(code, days, deadline)
+      // Reserve part of the existing timeout for Tencent even if Eastmoney stalls.
+      result = await fetchEastmoney(code, days, deadline - Math.floor(this.timeoutMs / 3))
     } catch (primaryError) {
       try {
         result = await fetchTencent(code, days, deadline)

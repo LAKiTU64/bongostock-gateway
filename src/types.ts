@@ -34,8 +34,8 @@ export interface TrendPoint {
   close: number
   high: number
   low: number
-  volume: number
-  amount: number
+  volume: number | null
+  amount: number | null
   average: number
 }
 
@@ -44,6 +44,7 @@ export interface TrendSeries {
   name: string
   preClose: number
   points: TrendPoint[]
+  volumeMode?: 'minute'
   source: 'eastmoney' | 'tencent'
 }
 

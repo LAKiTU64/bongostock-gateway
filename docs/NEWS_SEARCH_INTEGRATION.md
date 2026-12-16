@@ -1,249 +1,76 @@
-# 妙想资讯服务端集成设计
+# 资讯检索：配置与接口
 
-## 1. 目标
+客户端的「资讯」页和证券详情的资讯入口都通过 `POST /v1/news/search` 查询。网关根据请求生成检索词，访问东方财富妙想 `news-search`，再过滤、排序并返回结果。它不定时扫描公告，也不向盯盘服务发送事件。
 
-为 BongoStock 资讯中心提供唯一的服务端资讯能力。所有新闻检索都由 `bongostock-gateway` 转发到东方财富妙想 `news-search`，客户端只负责提交检索条件和显示服务端结果。
+## 启用与验证
 
-```text
-BongoStock 客户端
-  └─ HTTPS + Bearer Token
-      └─ bongostock-gateway
-          └─ HTTPS + MX_APIKEY
-              └─ mkapi2.dfcfs.com/finskillshub/api/claw/news-search
-```
+在网关进程环境中配置下表变量。使用仓库的 systemd 模板时，修改 `/etc/bongostock-gateway.env` 后重启对应服务。客户端不需要、也不应持有上游密钥。
 
-## 2. 强制边界
+| 变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `MX_APIKEY` | 空 | 为空时不启用资讯，行情、盯盘和视频仍可使用。 |
+| `BONGOSTOCK_NEWS_TIMEOUT_MS` | 15000 | 单次上游请求超时，范围 2000～60000 毫秒。 |
+| `BONGOSTOCK_NEWS_CACHE_MS` | 300000 | 检索结果缓存时间，范围 10000～3600000 毫秒。 |
 
-- 不在客户端内置妙想 Skill、API 地址或 API Key。
-- 不提供客户端直连妙想的模式。
-- 不提供本地资讯源或本地资讯回退。
-- 不因行情选择“内置行情”而禁用资讯；资讯始终独立使用 Gateway。
-- Gateway 未配置资讯能力或不可用时，客户端只显示“资讯服务不可用”。
-- 检索词生成、扩展检索、时间过滤、排序、类型过滤、去重和缓存均由 Gateway 执行。
-- 客户端可以保存 UI 偏好、已读、收藏和隐藏状态，但不承担资讯数据处理能力。
+1. 用自己的网关 token 访问 `GET /v1/capabilities`。`news.enabled=true` 表示网关配置了资讯服务，不代表上游密钥有效或仍有额度。
+2. 带 `Authorization: Bearer <token>` 和 `Content-Type: application/json` 请求 `POST /v1/news/search`。最小验证可用 `{"scope":"market","depth":"compact"}`。完整命令见[部署指南](SERVER_DEPLOYMENT.md#6-安装并启动-systemd-服务)。
+3. 检查 `meta.provider`、`meta.cached`、`stats` 和 `items`。验证真实上游时，缓存命中不能证明密钥仍有效。不要将网关 token、上游密钥或包含凭据的请求头写入日志。
 
-## 3. 上游接口边界
+## 查询条件
 
-妙想公开 Skill 当前只发送：
+| `scope` | 默认 `preset` | 支持的预设 |
+| --- | --- | --- |
+| `market`（默认） | `overview` | `overview`、`macro`、`market`、`industry`、`company`、`announcement`、`report` |
+| `briefing` | `auto` | `auto`、`morning`、`noon`、`evening`、`weekend` |
+| `security` | `latest` | `latest`、`announcement`、`report`、`earnings`、`risk`、`industry` |
 
-```json
-{
-  "query": "检索词"
-}
-```
+自动简报按 UTC+8 选择：周六、周日用周末简报；周一至周五在 12:00 前用早报、12:00 至 15:00 前用午报、15:00 起用晚报。这个选择不判断交易所休市日。
 
-上游没有公开且有效的精确时间、返回数量和排序参数。Gateway 必须根据 `publishDate`，缺失时使用 `date`，完成严格时间过滤和时间排序。
-
-上游基础请求数量通常约为12条，但实际可能少于或多于12条。扩展模式通过两条语义互补、但不相同的查询合并结果；重复调用相同查询没有意义。
-
-## 4. 服务端配置
-
-在 `/etc/bongostock-gateway.env` 增加：
-
-```dotenv
-# 必需；缺失时关闭资讯能力
-MX_APIKEY=replace-with-a-new-key
-
-# 可选
-BONGOSTOCK_NEWS_TIMEOUT_MS=15000
-BONGOSTOCK_NEWS_CACHE_MS=300000
-```
-
-要求：
-
-- 环境文件权限为 `600`。
-- 真实 Key 不得写入仓库、客户端、日志或接口响应。
-- 服务器需要能够通过 HTTPS 访问 `mkapi2.dfcfs.com:443`。
-- 不新增公网入站端口，继续使用 Nginx 443 反代到 `127.0.0.1:8787`。
-- 服务端代码部署并完成首次冒烟测试后，立即提醒用户重置测试期间使用过的 Key；替换环境文件中的 Key、重启服务并再次验证。
-
-`MX_APIKEY` 缺失时 Gateway 仍可提供所有行情接口，只在能力声明中关闭资讯。
-
-## 5. 能力声明
-
-`GET /v1/capabilities` 增加：
+个股查询示例：
 
 ```json
 {
-  "protocol": "bongostock-market-v1",
-  "news": {
-    "enabled": true,
-    "provider": "mx-news-search",
-    "scopes": ["market", "briefing", "security"],
-    "sorts": ["default", "newest", "oldest"],
-    "timeRanges": ["1d", "3d", "7d", "all"],
-    "depths": ["compact", "standard", "extended"]
-  }
-}
-```
-
-未配置 `MX_APIKEY` 时返回：
-
-```json
-{
-  "news": {
-    "enabled": false
-  }
-}
-```
-
-## 6. 客户端接口
-
-### `POST /v1/news/search`
-
-请求示例：
-
-```json
-{
-  "scope": "market",
-  "preset": "overview",
-  "query": "A股重要市场新闻和宏观政策",
-  "secondaryQuery": "A股行业动态、公司新闻和重要公告",
+  "scope": "security",
+  "security": { "code": "SZ000858", "name": "五粮液" },
+  "preset": "announcement",
   "timeRange": "3d",
-  "sort": "default",
-  "depth": "extended",
-  "types": ["news", "announcement", "report", "external"]
+  "sort": "newest",
+  "types": ["announcement", "news"],
+  "depth": "standard"
 }
 ```
 
-规则：
+- `security` 范围必须提供 `security.code` 和 `security.name`，最长分别为 24 和 40 个字符。预设名最长 32 个字符。预设决定检索方向，`types` 才是结果类型过滤条件。
+- `query` 为完整检索词，最长 300 个字符。有内容时替代预设生成的主检索词，不自动拼入证券名。个股范围仍需提交证券信息。
+- `timeRange` 可选 `1d`（默认）、`3d`、`7d`、`all`。按检索时刻向前滚动 24、72 或 168 小时，非交易日也计入。`all` 不限制时间。
+- `depth` 为 `compact`、`standard`（默认）、`extended` 时，分别最多返回 5、10、20 条。前两档发起一次上游请求，扩展档还会并行发起补充检索，整次查询等待两者完成。
+- `types` 缺省时包含新闻 `news`、公告 `announcement`、研报 `report` 和外部内容 `external`。指定时必须是非空数组。
+- `sort` 默认 `default`，保持检索顺序。`newest` 和 `oldest` 按发布时间排序，同一时间保持原顺序，无法确定时间的条目排在最后。
 
-- `scope`：`market`、`briefing` 或 `security`。
-- `query`：必需，去除首尾空格后长度限制为 2～300 字符。
-- `secondaryQuery`：只允许扩展模式使用，长度同上；不得与主查询相同。
-- `timeRange`：`1d`、`3d`、`7d` 或 `all`。
-- `sort`：`default`、`newest` 或 `oldest`。
-- `depth`：`compact`、`standard` 或 `extended`。
-- `types`：可选的资讯类型过滤。
-- 服务端拒绝未知字段值、空查询和超长请求。
+## 从检索词到结果
 
-结果上限：
+网关向 `https://mkapi2.dfcfs.com/finskillshub/api/claw/news-search` 发送包含 `query` 的 JSON，使用 `apikey` 请求头。时间范围会加入检索词，网关还会对结果再按时间过滤。上游不直接接收客户端的网关 token。
 
-- `compact`：一次上游调用，最多5条。
-- `standard`：一次上游调用，最多10条。
-- `extended`：最多两次不同的上游调用，合并去重后最多20条。
+1. 从上游结果中提取标题、摘要、来源、类型、时间与链接。跳过无标题条目，去除文本内的 HTML，仅保留 HTTP(S) 链接。无时区的上游发布时间按 UTC+8 解析，响应中的 `publishedAt` 和 `retrievedAt` 为 UTC ISO 时间。
+2. 扩展检索时交替合并两组结果。规范化标题、链接或上游代码任一匹配即视为重复，保留先出现的条目。
+3. 先按类型、再按时间过滤。限制时间时，过期或时间不明的结果放入 `outOfRangeItems`，不会用来凑足主列表条数。两组分别排序并截取。
+4. 结果按规范化请求缓存在当前网关进程；`types` 顺序不影响缓存。命中时保留原检索时间，`meta.cached` 为 `true`。
 
-响应示例：
+| 响应字段 | 含义 |
+| --- | --- |
+| `items` | 符合条件的结果。每项有 `id`、`title`、`summary`、`source`、`type`，可带 `publishedAt` 和 `url`。 |
+| `outOfRangeItems` | 类型匹配但不在时间范围内的结果，最多 20 条。 |
+| `stats` | `upstreamCount`、`duplicateCount`、`filteredTypeCount`、`outOfRangeCount`、`returnedCount` 分别统计上游条数、去重数、类型过滤数、时间范围外条数和主列表返回数。 |
+| `meta` | `provider`、`sort`、`timeRange`、`depth`、`retrievedAt` 和 `cached`。 |
 
-```json
-{
-  "items": [
-    {
-      "id": "stable-local-id",
-      "title": "新闻标题",
-      "summary": "上游返回的完整内容（仅清理 HTML 标签和多余空白，不截断）",
-      "publishedAt": "2026-08-09T07:36:00.000Z",
-      "source": "财联社",
-      "type": "news",
-      "url": "https://example.com/article"
-    }
-  ],
-  "stats": {
-    "upstreamCount": 15,
-    "duplicateCount": 2,
-    "outOfRangeCount": 3,
-    "filteredTypeCount": 0,
-    "returnedCount": 10
-  },
-  "meta": {
-    "provider": "mx-news-search",
-    "sort": "default",
-    "timeRange": "3d",
-    "depth": "standard",
-    "retrievedAt": "2026-08-09T08:00:00.000Z",
-    "cached": false
-  },
-  "outOfRangeItems": []
-}
-```
+## 排错
 
-服务端可以返回 `outOfRangeItems`，供客户端点击“查看超期结果”；这部分同样经过规范化和去重。
+| 现象 | 检查项 |
+| --- | --- |
+| `200` 但无结果 | 检查 `stats`、范围外列表和类型条件；上游也可能返回空列表。 |
+| `400` / `401` | 检查参数、个股名称与代码，或网关 Bearer token。 |
+| `429` | 区分网关限流、上游限流和妙想当日额度耗尽。 |
+| `501` | 当前进程未配置资讯服务，检查实际加载的环境文件。 |
+| `502` / `504` | 上游请求失败、返回异常或超时。若客户端先报超时，核对客户端、反向代理与网关各自的超时设置。 |
 
-## 7. 排序和合并
-
-### 默认
-
-- 单次查询保持妙想原始次序。
-- 扩展查询采用 A1、B1、A2、B2……交替合并。
-- 合并过程中按稳定 ID、原文链接和标准化标题去重。
-- Gateway 不按展示尺寸截断标题、来源或正文；紧凑展示属于客户端职责。
-
-### 最新
-
-按有效发布时间倒序。时间缺失的结果排在有时间结果之后，并保持其原始相对顺序。
-
-### 最旧
-
-按有效发布时间正序。时间缺失的结果排在有时间结果之后，并保持其原始相对顺序。
-
-不实现自定义综合分数，不依赖上游不稳定的 `rankScore`。
-
-## 8. 缓存和额度
-
-- 默认缓存5分钟。
-- 缓存键包含规范化后的主查询、副查询、时间范围、排序、结果档位和类型过滤。
-- 同一请求命中缓存时不消耗妙想额度。
-- 扩展模式最多消耗两次 `news-search` 额度。
-- 两条查询相同或第一批结果已经满足服务端策略时，不执行第二次调用。
-- 不在日志中输出检索词或新闻正文。
-
-## 9. 错误处理
-
-| HTTP 状态 | 含义 |
-|---|---|
-| 400 | 查询、范围、排序或档位无效 |
-| 401 | BongoStock Bearer Token 无效 |
-| 404 | 路由不存在 |
-| 429 | Gateway 限流或妙想额度耗尽 |
-| 501 | Gateway 未配置 `MX_APIKEY` |
-| 502 | 妙想返回失败或无效数据 |
-| 504 | 妙想请求超时 |
-
-上游错误不得把 API Key、内部堆栈或完整上游响应透传给客户端。
-
-## 10. 实施计划
-
-### Phase G0：冻结服务端协议
-
-1. 固定 `/v1/news/search` 请求、响应和错误码。
-2. 固定 capabilities 资讯能力结构。
-3. 明确客户端无本地资讯 Provider、无直连和无回退。
-
-### Phase G1：实现核心能力
-
-1. 扩展配置类型，读取新闻 Key、超时和缓存时间。
-2. 增加妙想 Provider、请求取消、错误转换和响应规范化。
-3. 增加新闻请求校验、类型定义和稳定 ID。
-4. 实现检索词生成、扩展查询、交替合并和去重。
-5. 实现严格时间过滤、默认/最新/最旧排序和类型过滤。
-6. 增加独立的5分钟新闻缓存。
-7. 增加 `/v1/news/search` 和 capabilities 声明。
-
-### Phase G2：测试、文档和推送
-
-1. 覆盖无 Key、Key 失效、超时、额度耗尽、重复、缺失时间和扩展检索测试。
-2. 使用测试 Key 做少量真实接口冒烟测试。
-3. 更新 `.env.example`、`API.md`、README 和服务器部署文档。
-4. 运行 TypeScript、测试、构建和差异检查。
-5. 提交并推送 Gateway 仓库。
-
-### Phase G3：服务器部署和 Key 轮换
-
-1. 服务器拉取最新提交、安装依赖并构建。
-2. 更新 `/etc/bongostock-gateway.env`，保持权限 `600`。
-3. 重启 systemd，检查健康状态、capabilities 和真实新闻请求。
-4. 检查 Nginx、systemd、资源占用和日志脱敏。
-5. 首次冒烟测试后提醒用户重置妙想 API Key。
-6. 填入新 Key、重启并复测，确认客户端无需改动。
-
-Gateway 的 G0～G3 全部完成后，客户端才开始接入资讯 UI。
-
-## 11. 验收标准
-
-- 客户端不存在任何妙想 Key、直连地址或本地资讯 Provider。
-- 所有资讯请求只到达 BongoStock Gateway。
-- Gateway 未配置资讯时，行情接口不受影响。
-- 时间过滤、默认/最新/最旧排序和结果档位完全由服务端完成。
-- 扩展模式不会重复调用相同检索词。
-- Gateway 和 Nginx 日志不包含 Token、API Key、检索词或新闻正文。
-- 服务重启后配置仍有效，缓存失效不会影响正确性。
+实现见[参数校验](../src/validation.ts)、[妙想适配器](../src/providers/mxNews.ts)和[模拟上游测试](../test/mxNews.test.ts)。测试不需要真实密钥。

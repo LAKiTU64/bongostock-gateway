@@ -13,7 +13,8 @@ BongoStock 客户端
       Nginx ───── HTTP 80（ACME 验证和跳转）
         │ HTTP 127.0.0.1:8787
         ▼
-bongostock-gateway ───── 上游公开行情源 / 可选妙想资讯
+bongostock-gateway ───── 行情 / 星标盯盘 / 可选妙想资讯 / B 站视频
+        └─────────────── 按账号保存自选、快照、盯盘状态和 B 站会话
 ```
 
 云防火墙只开放：
@@ -22,7 +23,7 @@ bongostock-gateway ───── 上游公开行情源 / 可选妙想资讯
 - TCP 80：Let's Encrypt HTTP-01 验证和 HTTPS 跳转；
 - TCP 443：客户端 API。
 
-不要向公网开放 8787。
+不要向公网开放 8787 或可选的预览端口 8788。
 
 ## 2. 前置条件
 
@@ -61,6 +62,7 @@ sudo corepack pnpm install --frozen-lockfile
 sudo corepack pnpm typecheck
 sudo corepack pnpm test
 sudo corepack pnpm build
+sudo node --test test/shared-preview.test.mjs
 sudo chown -R root:root /opt/bongostock-gateway
 sudo chmod -R a+rX /opt/bongostock-gateway
 ```
@@ -69,7 +71,7 @@ sudo chmod -R a+rX /opt/bongostock-gateway
 
 ## 5. 创建 Token 和环境文件
 
-生成随机 Token，并创建只有 root 可读的 systemd 环境文件：
+以下命令仅用于全新安装，会创建只有 root 可读的 systemd 环境文件。更新已有服务时保留原文件，按需对照 [.env.example](../.env.example) 增补参数。
 
 ```bash
 TOKEN_VALUE="$(openssl rand -hex 32)"
@@ -81,6 +83,8 @@ BONGOSTOCK_PORT=8787
 BONGOSTOCK_REQUEST_TIMEOUT_MS=8000
 BONGOSTOCK_TRUST_PROXY=true
 BONGOSTOCK_RATE_LIMIT_PER_MINUTE=120
+BONGOSTOCK_WATCHLIST_FILE=/var/lib/bongostock-gateway/watchlist.json
+BONGOSTOCK_BILI_SESSION_FILE=/var/lib/bongostock-gateway/bili-session.json
 MX_APIKEY=
 BONGOSTOCK_NEWS_TIMEOUT_MS=15000
 BONGOSTOCK_NEWS_CACHE_MS=300000
@@ -88,15 +92,7 @@ EOF
 unset TOKEN_VALUE
 ```
 
-查看当前 Token：
-
-```bash
-sudo sed -n 's/^BONGOSTOCK_TOKEN=//p' /etc/bongostock-gateway.env
-```
-
-不要把这条命令的输出发到聊天、Issue、日志或截图中。
-
-不使用资讯中心时保持 `MX_APIKEY` 为空。需要资讯时，把妙想页面生成的 Key 填在等号后；服务端代码部署并完成首次冒烟测试后应立即重置测试 Key，再替换此值并重启服务。客户端不保存妙想 Key，也不需要因 Key 轮换而修改代码。
+通过受信渠道将 token 交给对应账号使用者，不要将环境文件、token 或会话文件发到聊天、Issue、日志或截图中。配置资讯时将妙想密钥写入 `MX_APIKEY`，详见[资讯集成](NEWS_SEARCH_INTEGRATION.md)。密钥只由网关持有。
 
 ## 6. 安装并启动 systemd 服务
 
@@ -116,7 +112,9 @@ curl --fail -H "Authorization: Bearer ${TOKEN_VALUE}" http://127.0.0.1:8787/v1/c
 unset TOKEN_VALUE
 ```
 
-配置资讯后，`capabilities.news.enabled` 应为 `true`。真实检索验证示例：
+`/healthz` 只证明进程响应。`/v1/capabilities` 应返回 `watchlist: true` 和 `monitor: true`。可用相同鉴权头访问 `GET /v1/watchlist/monitor?brief=1` 检查盯盘摘要，用 `GET /v1/bili/status` 检查账号接口，未登录时返回 `logged: false` 属于正常情况。
+
+配置资讯后，`news.enabled` 应为 `true`。真实检索验证示例：
 
 ```bash
 TOKEN_VALUE="$(sudo sed -n 's/^BONGOSTOCK_TOKEN=//p' /etc/bongostock-gateway.env)"
@@ -136,6 +134,8 @@ sudo ss -ltnp | grep 8787
 结果应包含 `127.0.0.1:8787`，不应出现 `0.0.0.0:8787`。
 
 ## 7. 配置 Nginx 和 HTTPS
+
+媒体地址可能带有 `token` 查询参数。配置反向代理和日志采集时避免记录完整地址、Cookie 和鉴权头。[主站模板](../deploy/nginx.conf)继承 Nginx 的日志设置，请在正式接入前确认实际日志格式。可在代理请求的 `location` 中关闭访问日志，或采用只记录方法、`$uri`（不含查询串）、状态和耗时的格式。
 
 ### 7.1 有域名
 
@@ -237,9 +237,10 @@ Bearer Token：管理员为当前用户分配的 token
 
 ## 10. 日常更新
 
-先在仓库完成测试和推送，再在服务器执行：
+先确认目标分支包含需要的接口，备份环境文件和用户数据。下面以跟踪 `main` 的正式部署为例。更新在用的目录时，依赖、构建或测试失败就停止，不要继续重启服务：
 
 ```bash
+set -e
 cd /opt/bongostock-gateway
 sudo git fetch origin
 sudo git pull --ff-only origin main
@@ -247,6 +248,7 @@ sudo corepack pnpm install --frozen-lockfile
 sudo corepack pnpm typecheck
 sudo corepack pnpm test
 sudo corepack pnpm build
+sudo node --test test/shared-preview.test.mjs
 sudo chown -R root:root /opt/bongostock-gateway
 sudo chmod -R a+rX /opt/bongostock-gateway
 sudo systemctl restart bongostock-gateway
@@ -254,7 +256,7 @@ sudo systemctl status bongostock-gateway --no-pager
 curl --fail http://127.0.0.1:8787/healthz
 ```
 
-更新不应覆盖 `/etc/bongostock-gateway.env`、Nginx 站点或证书目录。
+更新不应覆盖 `/etc/bongostock-gateway.env`、Nginx 站点或证书目录。服务重启后重新验证能力、盯盘摘要和视频登录状态。B 站登录凭据可保留，但 `revision` 会改变，客户端需要重新获取当前会话。
 
 ## 11. 用户管理
 
@@ -268,7 +270,20 @@ BONGOSTOCK_USER_TOKENS='{"alice":"<alice 的随机 token>","bob":"<bob 的随机
 
 用户 ID 使用小写字母、数字、短横线或下划线，以字母或数字开头，最长 64 字符。`owner` 留给主用户。每个 token 至少 16 个字符，且各不相同。修改后重启 `bongostock-gateway.service`。轮换时保留 ID 并替换对应 token，原用户的数据会保留。删除该 ID 可撤销访问，磁盘上的数据会保留。为新用户创建新的 ID，以免把已有数据分给别人。
 
-主用户继续使用原自选、备份和 B 站会话文件。其他用户的文件分别放在各原文件所在目录的 `users/<id>/` 下，沿用原文件名。例如默认配置下，Alice 的自选保存在 `/var/lib/bongostock-gateway/users/alice/watchlist.json`。
+主用户的数据位于配置指定的路径。其他用户的文件分别放在各原文件所在目录的 `users/<id>/` 下，沿用原文件名。例如默认配置下，Alice 的自选保存在 `/var/lib/bongostock-gateway/users/alice/watchlist.json`。
+
+### 数据备份与恢复
+
+默认目录为 `/var/lib/bongostock-gateway/`。主用户使用下列文件，附加用户在各文件所在目录的 `users/<id>/` 下保存同名文件。
+
+| 默认文件 | 内容 | 备份注意事项 |
+| --- | --- | --- |
+| `watchlist.json` | 分组、证券、名称和同步时间 | 自选的当前状态。 |
+| `watchlist.backup.json` | 最近 10 份成功写入后的自选快照 | Web 或 API 回滚只恢复自选，并重新核对仍属自选的星标。 |
+| `watchlist.json.monitor.json` | 星标、目标价、规则、事件、已读位置与采样状态 | 文件名是完整自选路径加 `.monitor.json`。单独恢复自选不能找回已移除的规则。 |
+| `bili-session.json` | 该用户的 B 站登录凭据 | 作为敏感文件处理。稍后再看、历史和收藏在 B 站，不属于网关自选快照。 |
+
+做整机迁移时，保留账号 ID 和映射配置，覆盖前先备份目标机器。停止相关写入进程后复制状态目录和自定义路径，保留属主、权限及子目录。按原配置恢复后再启动服务，分别检查自选、盯盘摘要和登录状态。自定义数据目录还要同步修改 systemd 的 `ReadWritePaths`。
 
 ### 主用户 token 轮换
 
@@ -276,11 +291,27 @@ BONGOSTOCK_USER_TOKENS='{"alice":"<alice 的随机 token>","bob":"<bob 的随机
 NEW_TOKEN="$(openssl rand -hex 32)"
 sudo sed -i "s/^BONGOSTOCK_TOKEN=.*/BONGOSTOCK_TOKEN=${NEW_TOKEN}/" /etc/bongostock-gateway.env
 sudo systemctl restart bongostock-gateway
-printf '%s\n' "$NEW_TOKEN"
 unset NEW_TOKEN
 ```
 
-轮换后，在使用主用户 token 的设备上更新连接配置。证书自动续期与 Token 无关。
+轮换后，通过受信渠道取用新的主用户 token，在对应设备上更新连接配置。启用了共享账号预览时也要重启预览进程，使它重新加载正式账号配置。证书自动续期与 token 无关。
+
+### 共享账号预览
+
+这是可选的**主账号专用**服务。它不是多人测试环境：持有预览 token 就能通过预览服务修改主账号自选、回滚自选快照、切换 B 站账号、写入播放进度和稍后再看。若需要完全隔离的测试数据，另设独立用户或独立网关。
+
+| 请求 | 处理位置 |
+| --- | --- |
+| 自选表、分组增删、自选快照与恢复 | 预览进程用主账号身份请求本机正式网关，由正式进程写入。 |
+| `/v1/bili/*`、`/v1/feeds` 及其子路由、`/v1/media/*` | 转交正式网关，复用实时登录状态及会话版本。稍后再看要求正式网关也具备对应路由。 |
+| 星标、盯盘规则、记录和已读位置 | 预览进程独立保存到 `/var/lib/bongostock-preview/monitor.json`。移除共享自选中的最后一份证券仍会影响两端跟踪。 |
+| 行情、资讯 | 预览进程按自己的代码和加载的环境配置请求上游。 |
+
+1. 正式网关正常运行后，在 `/opt/bongostock-preview` 单独安装依赖并构建预览代码。运行 `node --test test/shared-preview.test.mjs` 核对共享行为，该测试使用模拟主网关。
+2. [预览服务模板](../deploy/bongostock-preview.service)先读取正式环境文件，再读取仅 root 可读的 `/etc/bongostock-preview.env`。后者只需设置 `BONGOSTOCK_PREVIEW_TOKEN`，至少 32 个字符且不得与任一正式 token 相同。不要在该文件中改写主用户 token 或主进程端口。
+3. 将服务模板安装到 `/etc/systemd/system/` 后重新加载 systemd 并启动 `bongostock-preview`。进程使用独立状态目录，监听 `127.0.0.1:8788`，不直接读取正式网关的数据文件。
+4. 在 HTTPS 的 `server` 块内引入[预览反向代理配置](../deploy/bongostock-preview.conf)，检查 Nginx 配置后重载。以 `/preview/healthz` 和带预览 token 的 `/preview/v1/capabilities` 验证路由，再对照两端的自选与登录状态。客户端服务地址在正式根地址后添加 `/preview`。
+5. 停用预览时移除对应的代理入口、停用预览服务并撤销预览 token。停用服务不会撤销已写入主账号或 B 站的操作。
 
 ## 12. 运维检查与排错
 
@@ -299,7 +330,10 @@ curl --fail https://<PUBLIC_IP_OR_DOMAIN>/healthz
 
 - `401`：客户端 Token 与服务端不一致；
 - `429`：超过 `BONGOSTOCK_RATE_LIMIT_PER_MINUTE`；
-- `502`：Node 服务未启动或上游行情暂时不可用；
+- `403` / `409`：B 站接口先核对登录状态和 `revision`；自选同步遇到 `409` 时先重新读取云端状态；
+- `422`：检查自选分组限制或稍后再看列表是否已满；
+- `501`：检查服务配置和所部署版本是否提供相应能力；
+- `502`：检查 Node 进程、对应上游和反向代理；共享预览的视频请求还依赖正式进程；
 - 证书错误：检查公网 IP/域名、80/443 防火墙、证书路径和续期 timer；
 - `8787` 对公网可达：立刻关闭云防火墙规则，并确认 `BONGOSTOCK_HOST=127.0.0.1`。
 

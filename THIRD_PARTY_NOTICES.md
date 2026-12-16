@@ -6,17 +6,19 @@
 - Version used: `2.7.3`
 - License: MIT
 
-本网关使用 `stock-api` 获取报价、证券搜索和日 K。其默认数据源会在腾讯、新浪、东方财富之间按上游实现进行处理。
+本网关使用 `stock-api` 获取报价、搜索证券和查询 K 线。支持指定腾讯、新浪或东方财富，也可选择 `auto` 由库处理。
 
 ## Trend providers
 
-盯盘读取腾讯带时间戳的批量报价；分时和 5 日数据通过东方财富、腾讯公开行情接口获取。接口格式、可用性、限频和再分发许可可能变化；部署者应自行确认使用条款，不应将本服务宣传为官方数据接口。
+盯盘读取腾讯带时间戳的批量报价；分时和 5 日数据通过东方财富、腾讯行情接口获取。指数 K 线直接请求腾讯，部分沪深日 K 也使用腾讯接口补充。接口格式、可用性、限频和再分发许可可能变化；部署者应自行确认使用条款，不应将本服务宣传为官方数据接口。
 
 ## BongoStock protocol
 
 外接协议由 BongoStock 项目定义，参考：<https://github.com/LAKiTU64/bongostock/blob/main/docs/EXTERNAL_MARKET_API_V1.md>。
 
-本仓库不包含 BongoStock 桌宠模型、Steam/StrayRogue 素材或任何个人皮肤包。
+## 哔哩哔哩与 V2EX
+
+网关通过哔哩哔哩的网页接口获取视频列表、封面和播放流，并为已登录用户提供关注、稍后再看、历史、播放进度及收藏夹功能。V2EX 热门列表由 V2EX 提供。这些服务不是本项目的一部分，接口和访问条件可能变化。视频、图片和文字等内容的权利归各自权利人所有，不适用本仓库的代码许可证。
 
 ## 东方财富妙想资讯
 
@@ -28,4 +30,4 @@
 - Copyright: 2026 Josh Puckett and 2016 The Inter Project Authors
 - License: [SIL Open Font License 1.1](https://github.com/joshpuckett/allo/blob/main/OFL.txt)
 
-BongoStock 字标使用 Allo 字形转换的 SVG 路径。
+Web 自选管理页的 BongoStock 字标使用 Allo 字形转换的 SVG 路径。

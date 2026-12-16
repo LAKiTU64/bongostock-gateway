@@ -3,6 +3,7 @@ import { OWNER_ID, type GatewayConfig } from './config.js'
 import { createFeedProvider, createMediaProvider, createNewsProvider, createProvider, createWatchlistStore } from './provider.js'
 import { BiliAuthService } from './providers/biliAuth.js'
 import { BiliFavoritesService } from './providers/biliFavorites.js'
+import { BiliWatchLaterService } from './providers/biliWatchLater.js'
 import { BiliHistoryService } from './providers/biliHistory.js'
 import { Monitor } from './monitor.js'
 import { startMonitor } from './monitorFeed.js'
@@ -32,6 +33,7 @@ export function createConfiguredGateway(config: GatewayConfig) {
       feedProvider,
       mediaProvider,
       biliAuth,
+      biliWatchLater: new BiliWatchLaterService(biliAuth, { ...options, rememberCover }),
       biliHistory: new BiliHistoryService(biliAuth, options),
       biliFavorites: new BiliFavoritesService(biliAuth, { ...options, rememberCover }),
     }

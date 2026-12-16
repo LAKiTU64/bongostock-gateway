@@ -208,9 +208,13 @@ test('two active QR logins, private Bili endpoints, media and logout use the req
     assert.equal(secondStatus.mid, second.key)
     assert.notEqual(firstStatus.revision, secondStatus.revision)
     const firstIdentity = new URLSearchParams({ mid: firstStatus.mid, revision: firstStatus.revision })
-    for (const path of ['/v1/bili/history', '/v1/bili/favorites/folders']) {
+    for (const path of ['/v1/bili/history', '/v1/bili/favorites/folders', '/v1/bili/watch-later']) {
       assert.equal((await get(base, path + '?' + firstIdentity, bearer(guest))).status, 409)
     }
+
+    assert.equal((await post(base, '/v1/bili/watch-later', bearer(guest), {
+      mid: firstStatus.mid, revision: firstStatus.revision, action: 'add', bvid,
+    })).status, 409)
 
     const stream = '/v1/media/stream?bvid=' + bvid + '&cid=1'
     assert.equal(await (await get(base, stream, bearer(owner))).text(), first.key)

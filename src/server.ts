@@ -5,6 +5,7 @@ import { URL } from 'node:url'
 import { OWNER_ID, type GatewayConfig } from './config.js'
 import type { FeedProvider, MarketProvider, MediaProvider, MediaUpstream, NewsProvider } from './types.js'
 import type { BiliAuthService } from './providers/biliAuth.js'
+import type { BiliWatchLaterService } from './providers/biliWatchLater.js'
 import type { BiliHistoryService } from './providers/biliHistory.js'
 import type { BiliFavoritesService } from './providers/biliFavorites.js'
 import {
@@ -17,6 +18,8 @@ import {
   parseBiliHistoryQuery,
   parseBiliFavoritesQuery,
   parseBiliProgress,
+  parseWatchLaterQuery,
+  parseWatchLaterChange,
   parseCid,
   parseFeedCursor,
   parseFeedPage,
@@ -144,6 +147,7 @@ interface AccountServices {
   feedProvider?: FeedProvider | undefined
   mediaProvider?: MediaProvider | undefined
   biliAuth?: BiliAuthService | undefined
+  biliWatchLater?: BiliWatchLaterService | undefined
   biliHistory?: BiliHistoryService | undefined
   biliFavorites?: BiliFavoritesService | undefined
 }
@@ -250,7 +254,7 @@ export function createGatewayServer(
         json(response, 401, { error: 'unauthorized' })
         return
       }
-      const { watchlist, monitor, feedProvider, mediaProvider, biliAuth, biliHistory, biliFavorites } = account.services
+      const { watchlist, monitor, feedProvider, mediaProvider, biliAuth, biliHistory, biliFavorites, biliWatchLater } = account.services
 
       const address = clientAddress(request, config.trustProxy)
       // 视频播放会随进度拖动产生大量 Range 请求，单独计一份配额，免得挤占行情请求。
@@ -366,6 +370,24 @@ export function createGatewayServer(
         }
         const query = parseBiliFavoritesQuery(url.searchParams, true)
         json(response, 200, await biliFavorites.listVideos(query.mid, query.revision, query.folderId, query.page))
+        return
+      }
+
+      if (path === '/v1/bili/watch-later' && (method === 'GET' || method === 'POST')) {
+        if (!biliWatchLater) {
+          json(response, 501, { error: 'B站稍后再看服务未配置' })
+          return
+        }
+        if (method === 'GET') {
+          const query = parseWatchLaterQuery(url.searchParams)
+          json(response, 200, await biliWatchLater.list(query.mid, query.revision, query.page))
+        } else {
+          if (url.search || !/^application\/json(?:\s*;|$)/iu.test(request.headers['content-type'] ?? '')) {
+            throw new RequestValidationError('稍后再看操作只接受无查询参数的 application/json 正文')
+          }
+          const change = parseWatchLaterChange(await readJson(request, Math.min(config.maxBodyBytes, 4096)))
+          json(response, 200, await biliWatchLater.change(change))
+        }
         return
       }
 

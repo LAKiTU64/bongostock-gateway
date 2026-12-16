@@ -236,6 +236,30 @@ export function parseBiliFavoritesQuery(query: URLSearchParams, videos = false) 
   return { ...identity, folderId, page: Number(page) }
 }
 
+export function parseWatchLaterQuery(query: URLSearchParams) {
+  for (const key of query.keys()) {
+    if (!['mid', 'revision', 'page'].includes(key) || query.getAll(key).length !== 1) throw new RequestValidationError('稍后再看查询包含未知或重复参数')
+  }
+  const identity = parseBiliIdentity({ mid: query.get('mid'), revision: query.get('revision') })
+  const page = query.get('page') ?? '1'
+  if (!/^[1-9][0-9]{0,5}$/u.test(page)) throw new RequestValidationError('page 必须是正整数页码')
+  return { ...identity, page: Number(page) }
+}
+
+export type WatchLaterChange = { mid: string, revision: string } & (
+  { action: 'add', bvid: string } | { action: 'remove', aid: string }
+)
+
+export function parseWatchLaterChange(value: unknown): WatchLaterChange {
+  const body = parseObject(value)
+  const identity = parseBiliIdentity(body)
+  if (Object.keys(body).length === 4) {
+    if (body.action === 'add' && typeof body.bvid === 'string') return { ...identity, action: 'add', bvid: parseBvid(body.bvid) }
+    if (body.action === 'remove' && typeof body.aid === 'string' && validMid(body.aid)) return { ...identity, action: 'remove', aid: body.aid }
+  }
+  throw new RequestValidationError('稍后再看仅支持添加一个 BV 号或移除一个 AV 号')
+}
+
 export function parseBiliProgress(value: unknown, nowMs = Date.now()): BiliProgressReport {
   const body = parseObject(value)
   const allowed = ['mid', 'revision', 'bvid', 'cid', 'positionSec', 'realtimeSec', 'completed', 'startTs']

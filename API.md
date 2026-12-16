@@ -238,6 +238,18 @@ GET /v1/feeds?source=bili&page=1&size=20
 
 `mid` 是经 B 站 nav 接口验证的正整数十进制字符串，不从 Cookie 中推断。`revision` 是服务端随机生成的不透明会话代际，不包含凭据；同账号重新登录、退出、检测到凭据文件内容变更、进程重启都会使旧代际失效。客户端不得解析或持久依赖其格式。旧网关不提供 `mid` / `revision` 时，客户端应退回设备本地记录。生成新二维码或退出后，旧二维码及迟到的轮询结果不能写入登录凭据；重启后也需要重新生成二维码。
 
+### `GET /v1/bili/watch-later?mid=123&revision=...&page=1`
+
+读取当前账号的稍后再看视频，按添加时间倒序。使用 Bearer Token，并携带 `/v1/bili/status` 的 `mid` 和 `revision`。页码从 1 开始，默认 1，按上游每页 20 条分页。响应包含 `mid`、`revision`、`page`、`items` 和 `hasMore`。列表会跳过失效视频、分隔符和重复项，请按 `hasMore` 判断是否还有下一页。
+
+每项包含 `id`（`watchLater:BV…`）、`source`（`watchLater`）、`aid`（十进制字符串）、`bvid`、`title`、`url`、`cover` 和 `progressSec`（秒，-1 表示已看完），以及可选的 `author`、`cid`、`durationSec`。仅在分 P 一致时使用该进度续播。
+
+### `POST /v1/bili/watch-later`
+
+仅接受 Bearer Token 和 JSON 正文。添加单个视频传 `{"mid":"123","revision":"rev","action":"add","bvid":"BV1xx411c7mD"}`；移除单个视频传 `{"mid":"123","revision":"rev","action":"remove","aid":"2024"}`。成功返回 `{"mid":"123","revision":"rev","ok":true}`。网关代为提交登录凭据，不接收客户端 Cookie 或 CSRF 字段。不提供批量清空或自动删除。
+
+读写均校验当前登录身份，失效返回 403，登录会话变化返回 409。列表不在网关持久化。写入超时或会话变化时先刷新列表确认结果，不自动重发操作。
+
 ### `GET /v1/bili/history?mid=123&revision=...`
 
 账号观看历史仅接受 Bearer，不接受媒体 query token 或自选管理 Cookie。必须携带最近一次 `/v1/bili/status` 返回的 `mid` 和 `revision`。可选 `cursor` 只能使用上一页的 `nextCursor`，最大 1024 字符；游标由服务端签名并绑定账号和代际，不能跨账号、跨登录或跨网关重用。未知或重复查询参数返回 `400`。

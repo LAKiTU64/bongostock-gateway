@@ -29,6 +29,19 @@ test('preview shares the live list and video identity without exposing other acc
       return
     }
     if (req.url === '/v1/bili/status') { res.end('{"loggedIn":true}'); return }
+    if (req.url === '/v1/bili/watch-later?mid=123&revision=test&page=1') {
+      assert.equal(req.method, 'GET')
+      res.end('{"page":1,"items":[],"hasMore":false}')
+      return
+    }
+    if (req.url === '/v1/bili/watch-later') {
+      assert.equal(req.method, 'POST')
+      let body = ''
+      for await (const chunk of req) body += chunk
+      assert.deepEqual(JSON.parse(body), { mid: '123', revision: 'test', action: 'remove', aid: '234' })
+      res.end('{"ok":true}')
+      return
+    }
     if (req.url === '/v1/watchlist/replace-all') { res.writeHead(404); res.end('{}'); return }
     if (req.url === '/v1/watchlist/replace') {
       let text = ''
@@ -70,6 +83,8 @@ test('preview shares the live list and video identity without exposing other acc
   assert.equal((await call('watchlist/monitor', { action: 'star', code: 'SZ159552', value: true })).status, 200)
   assert.deepEqual((await (await call('watchlist')).json()).stars, ['SZ159552'])
   assert.equal((await (await call('bili/status')).json()).loggedIn, true)
+  assert.deepEqual(await (await call('bili/watch-later?mid=123&revision=test&page=1')).json(), { page: 1, items: [], hasMore: false })
+  assert.equal((await (await call('bili/watch-later', { mid: '123', revision: 'test', action: 'remove', aid: '234' })).json()).ok, true)
   const media = await fetch(base + 'media/stream?cid=123&token=' + preview, { headers: { range: 'bytes=2-4', cookie: 'other=ignored' } })
   assert.equal(media.status, 206)
   assert.equal(media.headers.get('content-range'), 'bytes 2-4/10')

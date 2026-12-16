@@ -128,7 +128,7 @@ export type MediaQuality = 16 | 32 | 64
 
 export interface FeedItem {
   id: string
-  source: FeedSource | 'favorites'
+  source: FeedSource | 'favorites' | 'watchLater'
   title: string
   url: string
   /** 指向本网关的封面路径，客户端拼上 baseUrl 即可，不需要知道上游域名。 */

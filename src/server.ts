@@ -137,6 +137,8 @@ async function pipeMedia(response: ServerResponse, upstream: MediaUpstream) {
 }
 
 interface AccountServices {
+  /** Optional account relay, only after authentication and quota checks. */
+  relayVideo?: (request: IncomingMessage, response: ServerResponse, url: URL) => void
   monitor?: Monitor
   watchlist?: WatchlistStore | undefined
   feedProvider?: FeedProvider | undefined
@@ -265,6 +267,12 @@ export function createGatewayServer(
           json(response, 429, { error: 'rate_limited' })
           return
         }
+      }
+
+      if (account.services.relayVideo && (path.startsWith('/v1/bili/') || path.startsWith('/v1/media/')
+        || path === '/v1/feeds' || path.startsWith('/v1/feeds/'))) {
+        account.services.relayVideo(request, response, url)
+        return
       }
 
       if (path === '/v1/capabilities' && method === 'GET') {

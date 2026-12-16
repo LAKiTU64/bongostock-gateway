@@ -229,8 +229,9 @@ export function renderWatchlistPage(accountId?: string): string {
   }
 
   var login = document.getElementById('login')
+  var tokenKey = 'bongostock.watchlist.token' + location.pathname.slice(0, location.pathname.lastIndexOf('/'))
   if (!account) {
-    try { state.token = localStorage.getItem('bongostock.watchlist.token') || '' } catch (e) { /* unavailable storage */ }
+    try { state.token = localStorage.getItem(tokenKey) || '' } catch (e) { /* unavailable storage */ }
     tokenInput.value = state.token
   }
 
@@ -268,7 +269,8 @@ export function renderWatchlistPage(accountId?: string): string {
     if (account) headers['X-BongoStock-Account'] = account
     else if (state.token) headers['Authorization'] = 'Bearer ' + state.token
 
-    var response = await fetch(path, {
+    // Keep the current gateway mount when served under a subpath.
+    var response = await fetch('.' + path, {
       method: method,
       headers: headers,
       credentials: account ? 'same-origin' : 'omit',
@@ -715,7 +717,7 @@ export function renderWatchlistPage(accountId?: string): string {
     if (!token) { setMsg('请输入 Token', false); return }
     state.token = token
     if (await load(true)) {
-      try { localStorage.setItem('bongostock.watchlist.token', token) } catch (e) { /* unavailable storage */ }
+      try { localStorage.setItem(tokenKey, token) } catch (e) { /* unavailable storage */ }
       tokenInput.value = ''
     }
   }

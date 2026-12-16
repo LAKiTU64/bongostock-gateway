@@ -1,0 +1,27 @@
+[Unit]
+Description=BongoStock shared-account preview gateway
+After=network-online.target bongostock-gateway.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=true
+StateDirectory=bongostock-preview
+StateDirectoryMode=0700
+WorkingDirectory=/opt/bongostock-preview
+EnvironmentFile=/etc/bongostock-gateway.env
+EnvironmentFile=/etc/bongostock-preview.env
+ExecStart=/usr/bin/node /opt/bongostock-preview/deploy/shared-preview.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+InaccessiblePaths=/var/lib/bongostock-gateway
+CapabilityBoundingSet=
+LockPersonality=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -160,6 +160,8 @@ async function page(options: { savedToken?: boolean; cookie?: boolean; deferSear
   let readError = false
   let readGate: Promise<void> | null = null
   const fetch = async (path: string, init: { method: string; body?: string; headers?: Record<string, string> }) => {
+    assert.match(path, /^\.\/v1\//)
+    path = new URL(path, 'https://example.test/stock').pathname
     const request: Request = { path, method: init.method }
     if (init.headers) request.headers = init.headers
     if (init.body) request.body = JSON.parse(init.body)
@@ -195,6 +197,7 @@ async function page(options: { savedToken?: boolean; cookie?: boolean; deferSear
       elementFromPoint: () => pointerTarget,
       addEventListener: document.addEventListener.bind(document),
     },
+    location: { pathname: '/stock' },
     localStorage: { getItem: () => options.savedToken ? 'synthetic-token' : null, setItem() {} },
     fetch, confirm: () => true,
   })

@@ -18,8 +18,6 @@ export interface Sample {
   at: number
   price: number
   prev: number
-  // Cumulative volume in lots. Absent when the data source is not comparable.
-  volume?: number
 }
 export const defaults = {
   rapid: true, reversal: true, daily: false, quiet: false,
@@ -39,7 +37,6 @@ export interface Movement {
   reversal?: { from: number, percent: number }
   daily?: number
   targets?: number[]
-  volumeRatio?: number
 }
 export interface Alert extends Movement {
   id: number
@@ -49,7 +46,7 @@ export interface Alert extends Movement {
   price: number
   percent: number
 }
-type Point = Pick<Sample, 'at' | 'price' | 'volume'>
+type Point = Pick<Sample, 'at' | 'price'>
 export interface Track {
   since: number
   targets: Target[]
@@ -67,26 +64,6 @@ export function newTrack(since: number): Track {
   return { since, targets: [], window: [], rise: 0, fall: 0, swing: 0, high: 0, low: 0, rapidDirection: 0 }
 }
 const change = (price: number, base: number) => Math.round((price / base - 1) * 1e6) / 1e4
-
-// Compare one complete minute with the preceding five; never mix minute bars
-// with cumulative ticks or bridge lunch. Missing/reset volume is not evidence.
-function relativeVolume(points: Point[], sample: Sample) {
-  if (sample.volume === undefined) return
-  const past = (minutes: number) => points.find(p => p.at >= sample.at - minutes * minute)
-  const start = past(6)
-  const last = past(1)
-  if (!start?.volume || !last?.volume || last.at - start.at < 280_000 || sample.at - last.at < 48_000) return
-  let volume = start.volume
-  for (const p of points) {
-    if (p.at < start.at) continue
-    if (p.volume === undefined || p.volume < volume) return
-    volume = p.volume
-  }
-  const baseline = (last.volume - start.volume) / 5
-  if (baseline <= 0) return
-  const ratio = (sample.volume - last.volume) / baseline
-  if (ratio >= 2) return Math.round(ratio * 10) / 10
-}
 
 export function observe(track: Track, sample: Sample, settings: Settings): Movement | undefined {
   const { at, price, prev } = sample
@@ -112,8 +89,9 @@ export function observe(track: Track, sample: Sample, settings: Settings): Movem
   const canEmit = at >= track.since
   // A rolling window can contain the same jump for minutes. Latch the leg
   // until the move has subsided, or a genuine counter-move takes over.
+  const legStart = track.legStart ?? 0
   const windows = [1, 5].map((minutes, i) => {
-    const ref = track.window.find(p => p.at >= (track.legStart ?? 0) && at - p.at <= minutes * minute)
+    const ref = track.window.find(p => p.at >= legStart && at - p.at <= minutes * minute)
     const percent = ref ? change(price, ref.price) : 0
     return { minutes, percent, strength: Math.abs(percent) / (i ? slow : fast) }
   })
@@ -171,11 +149,7 @@ export function observe(track: Track, sample: Sample, settings: Settings): Movem
     result.direction = hits[0]!.direction
     track.targets = track.targets.filter(t => !hits.includes(t))
   }
-  const ratio = relativeVolume(track.window, sample)
-  if (ratio) result.volumeRatio = ratio
-  const point: Point = { at, price }
-  if (sample.volume !== undefined) point.volume = sample.volume
-  track.window.push(point)
+  track.window.push({ at, price })
   track.last = sample
   return result.rapid || result.reversal || result.daily || result.targets ? result : undefined
 }

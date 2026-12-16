@@ -91,6 +91,8 @@ BongoStock 批量报价接口，固定使用自动数据源：
 
 沪深分时按交易时间（UTC+8）升序返回，每日 09:30–11:30、13:01–15:00，最多 241 个点。09:30 为开盘成交，13:01 为午后第一分钟。两种来源的 `volume` 均为该分钟成交量（手），`amount` 为该分钟成交额（元），不是当日累计值。无法确定的值为 `null`，零成交为 `0`。无需再次差分。
 
+腾讯分时的最后一个交易点还可携带 `sessionTotals`，其中 `volume`（手）和 `amount`（元）是该交易日截至该点的原始累计值。修正或缺点可能使单分钟值无法确定，但累计值仍有效。两者不能相加，也不能把累计值当成单分钟数据。
+
 ### `POST /v1/klines`
 
 请求：
@@ -481,7 +483,8 @@ GET /v1/media/cover?bvid=BV1rg1FzvEiP
 `GET /v1/watchlist/monitor` 返回当前账号的 `stars`、`settings`、`events` 和摘要。请求需要 Bearer token 或自选管理会话，浏览器会话写操作还要带当前页面的 `X-BongoStock-Account`。
 
 - 摘要包含最新事件序号 `seq`、已读位置 `read`、星标数 `count`、仅记录开关 `quiet` 和最新事件时间 `latest`（Unix 毫秒，暂无为 0）。`?brief=1` 只返回摘要，不含证券和价格。
-- `?since=<seq>` 与当前序号相同时省略 `events`，仍会返回星标、目标价与设置。客户端按 `oldestDay`（UTC+8 日期）清除已过期的缓存。事件按账号递增编号，展示时按行情时间 `at` 降序。每条含 `id, code, name, at, price, percent, direction` 及本次命中的 `rapid, reversal, daily, targets` 等字段；涨跌幅以百分数表示。可比的连续成交量足够且最近一分钟达到此前五分钟均量的两倍时附带 `volumeRatio`，不单独提醒。
+- `?since=<seq>` 与当前序号相同时省略 `events`，仍会返回星标、目标价与设置。客户端按 `oldestDay`（UTC+8 日期）清除已过期的缓存。事件按账号递增编号，展示时按行情时间 `at` 降序。每条含 `id, code, name, at, price, percent, direction` 及本次命中的 `rapid, reversal, daily, targets` 等字段；涨跌幅以百分数表示。
+- 盯盘仅按价格判断和记录异动，不依赖历史成交量。分时图的成交量、成交额由客户端根据分时行情计算。
 - `GET /v1/watchlist` 完整结果中有星标时附加 `stars`（代码数组）。自选的 `updatedAt` 只表示自选列表变更，不能用于检测盯盘更新。
 
 `POST /v1/watchlist/monitor` 用以下请求体更新状态，成功后返回与 GET 相同的快照：

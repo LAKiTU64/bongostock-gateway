@@ -211,8 +211,13 @@ async function fetchTencent(code: string, days: 1 | 5, deadline: number): Promis
   const data = security.data
   const sessions = Array.isArray(data) ? data : data ? [data] : []
   const rows = sessions.flatMap(day => (day.data ?? []).flatMap(row => tencentPoint(day.date ?? '', row)))
-  const points = tradingPoints(rows).map(minutePoint)
-  if (!points.length) throw new Error('腾讯行情暂无分时数据')
+  const ordered = tradingPoints(rows)
+  const latest = ordered.at(-1)
+  if (!latest) throw new Error('腾讯行情暂无分时数据')
+  const points = ordered.map(minutePoint)
+  // A correction or gap can invalidate a minute delta without invalidating
+  // the provider's session total. Keep it on the exact point it describes.
+  points.at(-1)!.sessionTotals = { volume: latest.volume, amount: latest.amount }
   const quote = security.qt?.[apiCode]
   // Tencent has no real average price for indices: its volume/amount cover the
   // whole market, so amount/(volume*100) yields a per-share market average

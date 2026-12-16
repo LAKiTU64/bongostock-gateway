@@ -60,16 +60,20 @@ test('ignore duplicates and invalid prints; do not compute short-term returns ov
   assert.equal(observe(midday, sample(211, 21.2), defaults)?.rapid?.minutes, 1)
 })
 
-test('only append volume evidence for consecutive comparable samples', () => {
-  const calc = (hole: number) => {
-    const tr = newTrack(start)
-    for (let i = 0; i < 6; i++) {
-      observe(tr, i === hole ? sample(i, 20) : { ...sample(i, 20), volume: 10 * (i + 1) }, defaults)
-    }
-    return observe(tr, { ...sample(6, 19.6), volume: 90 }, defaults)
+test('changing cumulative turnover alone never creates or annotates a price movement', () => {
+  const track = newTrack(start)
+  const tick = (n: number, price: number, lots: number) => {
+    const fields = ['1', '测试', '600703', String(price), '20', '20', String(lots)]
+    fields[30] = '20261215093' + n + '00'
+    const [row] = parseTicks('v_sh600703="' + fields.join('~') + '";', [code], start + n * minute)
+    assert.deepEqual(row, sample(n, price))
+    return observe(track, row!, defaults)
   }
-  assert.equal(calc(-1)?.volumeRatio, 3)
-  assert.equal(calc(2)?.volumeRatio, undefined)
+  assert.equal(tick(0, 20, 100), undefined)
+  assert.equal(tick(1, 20, 10100), undefined)
+  const event = tick(2, 19.6, 10100)
+  assert.equal(event?.rapid?.minutes, 1)
+  assert.ok(event && !('volumeRatio' in event) && !('volumeComparison' in event))
 })
 
 async function account(t: TestContext) {

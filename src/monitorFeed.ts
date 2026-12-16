@@ -4,7 +4,7 @@ import type { Monitor } from './monitor.js'
 import type { MarketProvider, TrendSeries } from './types.js'
 
 // stock-api's normalised quotes discard the exchange timestamp. Read the same
-// public snapshot feed in batches, keeping fields 30 (time) and 6 (lots).
+// public snapshot feed in batches, keeping field 30 (exchange time).
 export function parseTicks(text: string, codes: readonly string[], now: number) {
   const rows: Sample[] = []
   for (const match of text.matchAll(/v_((?:sh|sz)\d{6})="([^"]+)"/g)) {
@@ -15,12 +15,9 @@ export function parseTicks(text: string, codes: readonly string[], now: number) 
     const at = Date.parse(time.replace(/^(....)(..)(..)(..)(..)(..)$/, '$1-$2-$3T$4:$5:$6+08:00'))
     const price = Number(fields[3])
     const prev = Number(fields[4])
-    const volume = Number(fields[6])
     if (!Number.isFinite(at) || at > now + 15_000 || !Number.isFinite(price) || !Number.isFinite(prev)
       || price <= 0 || prev <= 0 || !exchangeTime(at).session || !exchangeTime(at).weekday) continue
-    const row: Sample = { code, name: fields[1] || code, at, price, prev }
-    if (Number.isFinite(volume) && volume > 0) row.volume = volume
-    rows.push(row)
+    rows.push({ code, name: fields[1] || code, at, price, prev })
   }
   return rows
 }
@@ -33,8 +30,7 @@ async function fetchBatch(codes: readonly string[]) {
 }
 
 // Minute closes repair gaps and warm a new track. Exclude the unfinished
-// minute when a tick is available. Cross-provider volume units differ: only
-// use consecutive live ticks for volume evidence.
+// minute when a tick is available.
 export function minuteSamples(series: TrendSeries, until: number) {
   const rows: Sample[] = []
   for (const p of series.points) {

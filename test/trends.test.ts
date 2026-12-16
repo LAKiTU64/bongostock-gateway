@@ -49,6 +49,17 @@ test('Tencent missing, decreasing or partial totals do not create volume spikes'
   assert.deepEqual(s.points.map(p => p.volume), [null, 6, null, null, 8, null, 3])
 })
 
+test('Tencent preserves corrected cumulative amount without inventing a negative minute', async t => {
+  const provider = tencent(t, { date: '20261216', data: [
+    '1120 1.215 116449 14084823.88', '1121 1.215 116449 14084802.00',
+  ] })
+  const { points } = await provider.get('SH600703', 1)
+  assert.equal(points[0]?.sessionTotals, undefined)
+  assert.equal(points[1]?.volume, 0)
+  assert.equal(points[1]?.amount, null)
+  assert.deepEqual(points[1]?.sessionTotals, { volume: 116449, amount: 14084802 })
+})
+
 test('Eastmoney is already per minute, preserve zero and distinguish missing data', async t => {
   t.mock.method(globalThis, 'fetch', async () => Response.json({ data: { trends: [
     '2026-12-15 09:31,8,8,8,8,8,6400,8', '2026-12-15 09:30,8,8,8,8,22,17600,8',

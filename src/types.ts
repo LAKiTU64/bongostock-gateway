@@ -38,6 +38,7 @@ export interface TrendPoint {
   low: number
   volume: number | null
   amount: number | null
+  sessionTotals?: { volume: number | null, amount: number | null }
   average: number
 }
 

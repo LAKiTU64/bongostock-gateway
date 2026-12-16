@@ -18,6 +18,8 @@ export interface Candidate {
 
 export interface Kline {
   date: string
+  /** Actual adjustment when different from the requested adjustment. */
+  adjust?: KlineAdjust
   open: number
   close: number
   high: number

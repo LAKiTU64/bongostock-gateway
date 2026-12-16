@@ -106,6 +106,8 @@ BongoStock 批量报价接口，固定使用自动数据源：
 
 响应：`{ "klines": [...] }`。BongoStock 当前只使用 `period=day`，扩展接口支持 `day`、`week`、`month`。
 
+请求腾讯前复权日 K 时，优先返回前复权序列。若腾讯仅返回不复权日线，且同一响应中的证券代码和 ETF 类型均已核实，则整段使用不复权日线，每条标记 `"adjust": "none"`。普通股票不使用此回退。
+
 ## stock-api 风格扩展
 
 ### `POST /v1/stock`

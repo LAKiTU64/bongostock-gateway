@@ -117,14 +117,24 @@ export class StockApiProvider {
     })
     if (!response.ok) throw new Error(`腾讯K线请求失败 HTTP ${response.status}`)
     const payload = await response.json() as {
-      data?: Record<string, { day?: unknown[]; qfqday?: unknown[]; hfqday?: unknown[] }>
+      data?: Record<string, {
+        day?: unknown[]
+        qfqday?: unknown[]
+        hfqday?: unknown[]
+        qt?: Record<string, unknown[]>
+      }>
     }
     const node = payload.data?.[lower]
     if (!node) throw new Error('腾讯K线返回格式异常')
     const index = isIndexCode(code)
-    const series = (adjust === 'qfq' && Array.isArray(node.qfqday) ? node.qfqday
-      : adjust === 'hfq' && Array.isArray(node.hfqday) ? node.hfqday
-      : index ? node.day : undefined)
+    const adjusted = adjust === 'qfq' ? node.qfqday : adjust === 'hfq' ? node.hfqday : undefined
+    const hasAdjusted = Array.isArray(adjusted) && adjusted.length > 0
+    // Tencent can return only day for an ETF even when qfq was requested.
+    // Verify the quote's symbol and instrument type, not a guessed code prefix.
+    const quote = node.qt?.[lower]
+    const rawEtf = !hasAdjusted && period === 'day' && adjust === 'qfq'
+      && quote?.[2] === code.slice(2) && quote[61] === 'ETF'
+    const series = hasAdjusted ? adjusted : (index || rawEtf) ? node.day : undefined
     if (!Array.isArray(series) || series.length === 0) throw new Error('腾讯K线暂无数据')
     return series.slice(-count).map((raw) => {
       const [date, open, close, high, low, volume] = Array.isArray(raw) ? raw : []
@@ -137,6 +147,7 @@ export class StockApiProvider {
       }
       const lots = turnover(volume)
       if (lots !== null) result.volume = lots
+      if (rawEtf) result.adjust = 'none'
       result.source = index ? 'fqkline' : 'tencent'
       return result
     })

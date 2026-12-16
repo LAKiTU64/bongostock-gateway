@@ -86,3 +86,46 @@ test('daily stock fallback handles web errors without silently switching to unad
   fetch.mock.mockImplementation(async () => Response.json({ data: { sh600703: { day: [raw] } } }))
   await assert.rejects(api.getKlines('SH600703', 1, 'day', 'qfq', 'tencent'), /暂无数据/)
 })
+
+function tencentQuote(code: string, type: string) {
+  const fields = Array<string>(62).fill('')
+  fields[2] = code
+  fields[61] = type
+  return fields
+}
+
+test('Tencent ETF daily bars: prefer qfq, otherwise flag raw prices and keep the latest requested sessions', async t => {
+  t.mock.method(stocks.tencent, 'getKlines', async () => { throw new Error('HTTP 501') })
+  const api = new StockApiProvider()
+  const qt = { sz159552: tencentQuote('159552', 'ETF') }
+  const day = [
+    ['2026-12-14', '1.821', '1.830', '1.840', '1.819', '3456'],
+    ['2026-12-15', '1.825', '1.839', '1.841', '1.812', '0'],
+    ['2026-12-16', '1.839', '1.843', '1.848', '1.829', '93233.000'],
+  ]
+  let qfqday: string[][] | undefined
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: { sz159552: { qt, day, qfqday } } }))
+  const load = () => api.getKlines('SZ159552', 2, 'day', 'qfq', 'tencent')
+  const result = await load()
+  assert.deepEqual(result.map(k => [k.date, k.close, k.volume, k.adjust]), [
+    ['2026-12-15', 1.839, 0, 'none'], ['2026-12-16', 1.843, 93233, 'none'],
+  ])
+  qfqday = []
+  assert.deepEqual(await load(), result)
+  qfqday = [['2026-12-16', '1.8', '1.82', '1.84', '1.79', '100']]
+  const adjusted = await load()
+  assert.equal(adjusted.length, 1)
+  assert.equal(adjusted[0]?.close, 1.82)
+  assert.notEqual(adjusted[0]?.adjust, 'none')
+})
+
+test('Raw day is not a generic fallback for missing or mismatched Tencent ETF metadata', async t => {
+  t.mock.method(stocks.tencent, 'getKlines', async () => [])
+  const api = new StockApiProvider()
+  const day = [['2026-12-16', '1.839', '1.843', '1.848', '1.829', '93233']]
+  let quote: string[] | undefined
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: { sz159552: { qt: { sz159552: quote }, day } } }))
+  for (quote of [undefined, tencentQuote('159552', 'GP-A'), tencentQuote('159591', 'ETF')]) {
+    await assert.rejects(api.getKlines('SZ159552', 30, 'day', 'qfq', 'tencent'), /暂无数据/)
+  }
+})

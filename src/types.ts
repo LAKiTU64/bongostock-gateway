@@ -201,11 +201,20 @@ export interface VideoParts {
   parts: VideoPart[]
 }
 
+export interface VideoInfo {
+  bvid: string
+  title: string
+  author?: string
+  publishedAt?: string
+  description: string
+}
+
 export interface MediaProvider {
   readonly enabled: boolean
   /** 缓存信息流已经拿到的封面地址，避免封面请求再打一次上游。 */
   rememberCover(bvid: string, coverUrl: string): void
   openStream(bvid: string, cid: number | undefined, quality: MediaQuality, range?: string): Promise<MediaUpstream>
   getParts(bvid: string): Promise<VideoParts>
+  getVideoInfo?(bvid: string): Promise<VideoInfo>
   openCover(bvid: string): Promise<MediaUpstream>
 }

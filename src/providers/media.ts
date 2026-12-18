@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 
 import { TtlCache } from '../cache.js'
-import type { MediaProvider, MediaQuality, MediaUpstream, VideoParts } from '../types.js'
+import type { MediaProvider, MediaQuality, MediaUpstream, VideoInfo, VideoParts } from '../types.js'
 
 const PLAYURL_URL = 'https://api.bilibili.com/x/player/playurl'
 const VIEW_URL = 'https://api.bilibili.com/x/web-interface/view'
@@ -30,7 +30,14 @@ interface BiliPlayUrlPayload {
 interface BiliViewPayload {
   code?: number
   message?: unknown
-  data?: { pic?: unknown, cid?: unknown }
+  data?: {
+    pic?: unknown
+    bvid?: unknown
+    title?: unknown
+    owner?: { name?: unknown }
+    pubdate?: unknown
+    desc?: unknown
+  }
 }
 
 function text(value: unknown, maxLength: number) {
@@ -145,6 +152,24 @@ export class BiliMediaProvider implements MediaProvider {
     return this.resolveParts(bvid, await this.cookieProvider())
   }
 
+  async getVideoInfo(bvid: string): Promise<VideoInfo> {
+    const { data } = await this.requestVideoInfo(bvid, await this.cookieProvider())
+    if (data?.bvid !== bvid || typeof data.title !== 'string' || !data.title.trim()) {
+      throw new MediaServiceError('B站视频信息无效')
+    }
+    const author = typeof data.owner?.name === 'string' ? data.owner.name.trim() : ''
+    const seconds = Number(data.pubdate)
+    const published = new Date(seconds * 1000)
+    const description = typeof data.desc === 'string' ? data.desc.trim() : ''
+    return {
+      bvid,
+      title: data.title.trim(),
+      ...(author ? { author } : {}),
+      ...(seconds > 0 && Number.isFinite(published.getTime()) ? { publishedAt: published.toISOString() } : {}),
+      description: description === '-' ? '' : description,
+    }
+  }
+
   private async resolveParts(bvid: string, cookie: string | null): Promise<VideoParts> {
     const key = playurlKey(bvid, 0, 16, cookie)
     const cached = this.parts.get(key)
@@ -185,6 +210,9 @@ export class BiliMediaProvider implements MediaProvider {
     const payload = await this.requestJson<BiliViewPayload>(url, 'B站视频信息', cookie)
     if (payload.code !== 0) {
       throw new MediaServiceError(`B站视频信息返回 ${payload.code ?? '未知'}：${text(payload.message, 60)}`)
+    }
+    if (payload.data?.bvid !== undefined && payload.data.bvid !== bvid) {
+      throw new MediaServiceError('B站视频编号不匹配')
     }
     const pic = toHttps(text(payload.data?.pic, 300))
     if (pic) this.covers.set(bvid, pic, this.coverCacheMs)

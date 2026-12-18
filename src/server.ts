@@ -449,6 +449,16 @@ export function createGatewayServer(
         return
       }
 
+      if (path === '/v1/bili/info' && method === 'GET') {
+        if (!mediaProvider?.enabled || !mediaProvider.getVideoInfo) {
+          json(response, 501, { error: '视频信息服务未配置' })
+          return
+        }
+        const info = await withinTimeout(mediaProvider.getVideoInfo(parseBvid(url.searchParams.get('bvid'))), config.feedTimeoutMs)
+        json(response, 200, info)
+        return
+      }
+
       if (path === '/v1/bili/parts' && method === 'GET') {
         if (!mediaProvider?.enabled) {
           json(response, 501, { error: '媒体服务未配置' })

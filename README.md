@@ -14,6 +14,7 @@
 | 盯盘 | `/v1/watchlist/monitor`（GET、POST） | 仅跟踪已加星的沪深自选股，按账号保存星标、规则、事件和已读位置。 |
 | 资讯 | `POST /v1/news/search` | 按全市场、简报或证券检索。网关配置 `MX_APIKEY` 后启用，不影响其他模块。 |
 | 视频 | `/v1/feeds`、`/v1/feeds/weekly/issues`、`/v1/media/*` | 推荐、每周必看、排行、关注、封面和播放。视频流支持 Range 请求，服务器解析媒体地址，不接受任意 URL。 |
+| 视频信息 | `GET /v1/bili/info?bvid=…` | 使用 Bearer 认证，按需返回 `bvid`、完整标题 `title`、简介 `description`，以及可用的 `author` 和 `publishedAt`（ISO 8601）。 |
 | B 站账号 | `/v1/bili/*` | 扫码登录、分 P、稍后再看、云端历史、进度上报和只读收藏。Cookie 保存在网关，客户端使用账号标识和会话版本访问个人内容。 |
 
 `/v1/stock`、`/v1/stocks`、`/v1/inspect` 提供单只、批量与诊断接口。行情源参数、K 线周期和复权方式见 [API 说明](API.md#stock-api-风格扩展)。

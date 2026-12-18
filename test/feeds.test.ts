@@ -770,6 +770,47 @@ test('Bili account routes require Bearer auth and support generating, polling, s
   }, { biliAuth })
 })
 
+test('video info requires Bearer, validates the video and returns display metadata only', async () => {
+  const title = '完整标题'.repeat(40)
+  let calls = 0
+  const media = new BiliMediaProvider(2_000, 0, 0, async (input, init) => {
+    calls++
+    const url = new URL(String(input))
+    assert.equal(url.pathname, '/x/web-interface/view')
+    assert.equal(url.searchParams.get('bvid'), BVID)
+    assert.equal(new Headers(init?.headers).get('cookie'), 'fixture=account')
+    return jsonResponse({ code: 0, data: {
+      bvid: BVID, title, desc: ' 第一行\n第二行 ', pubdate: 1_700_000_000,
+      owner: { name: '作者', mid: 101 }, pic: 'https://example.org/cover.jpg', unrelated: 'private',
+    } })
+  }, async () => 'fixture=account')
+  await withServer(async baseUrl => {
+    const url = `${baseUrl}/v1/bili/info?bvid=${BVID}`
+    assert.equal((await fetch(url)).status, 401)
+    assert.equal((await fetch(`${url}&token=${config.token}`)).status, 401)
+    assert.equal((await fetch(`${baseUrl}/v1/bili/info?bvid=wrong`, { headers: auth() })).status, 400)
+    assert.equal(calls, 0)
+    const response = await fetch(url, { headers: auth() })
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), {
+      bvid: BVID, title, author: '作者', description: '第一行\n第二行', publishedAt: '2023-11-14T22:13:20.000Z',
+    })
+    assert.equal(calls, 1)
+  }, { media })
+})
+
+test('video info omits missing fields and rejects mismatched or unavailable videos', async () => {
+  const read = (data: unknown) => new BiliMediaProvider(2_000, 0, 0, async () => jsonResponse({ code: 0, data })).getVideoInfo(BVID)
+  assert.deepEqual(await read({ bvid: BVID, title: '演示', desc: '-', pubdate: 0 }), {
+    bvid: BVID, title: '演示', description: '',
+  })
+  await assert.rejects(read({ bvid: 'BV0000000001', title: '其他视频' }), /编号不匹配/u)
+  await assert.rejects(read(null), /信息无效/u)
+  await withServer(async baseUrl => {
+    assert.equal((await fetch(`${baseUrl}/v1/bili/info?bvid=${BVID}`, { headers: auth() })).status, 501)
+  })
+})
+
 test('lists and caches all video parts by account without leaking upstream fields', async () => {
   let calls = 0
   let cookie = 'SESSDATA=first'

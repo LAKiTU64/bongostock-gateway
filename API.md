@@ -24,6 +24,11 @@ Content-Type: application/json
   "search": true,
   "trends": ["intraday", "five-day"],
   "klines": ["day"],
+  "newsFeed": {
+    "provider": "eastmoney",
+    "sections": ["headlines", "wire"],
+    "article": true
+  },
   "news": {
     "enabled": true,
     "provider": "mx-news-search",
@@ -41,11 +46,60 @@ Content-Type: application/json
 }
 ```
 
-示例对应同时启用了自选、盯盘和资讯的网关。`watchlist` 是布尔值，`monitor` 仅在盯盘可用时返回 `true`。未配置 `MX_APIKEY` 时 `news` 只返回 `{"enabled":false}`，其他行情能力不受影响。该接口不检查上游连通性，也不表示 B 站已登录或支持稍后再看。
+`watchlist` 是布尔值，`monitor` 仅在盯盘可用时返回 `true`。`newsFeed` 为新版资讯，独立于旧版检索能力 `news`。未配置 `MX_APIKEY` 时 `news` 只返回 `{"enabled":false}`，不影响 `newsFeed`。该接口不检查上游连通性，也不表示 B 站已登录或支持稍后再看。
+
+### `GET /v1/news/feed`
+
+必填 `section=headlines`（证券聚焦，栏目顺序）或 `section=wire`（股市直播和全球快讯，去重后按时间倒序）。返回样例：
+
+```json
+{
+  "items": [
+    {
+      "id": "202601050000000001",
+      "title": "示例公司发布公告",
+      "summary": "",
+      "source": "示例媒体",
+      "publishedAt": "2026-01-05T09:30:00+08:00",
+      "codes": ["SH600000"]
+    }
+  ],
+  "checkedAt": "2026-01-05T01:31:00.000Z",
+  "status": "ok",
+  "more": ""
+}
+```
+
+- `id` 是 18 位字符串，不能转为 JS 数字。`publishedAt` 为发布时间（UTC+8）；`checkedAt` 是参与合并的栏目中最早一次成功检查首页的时间（UTC），不是新闻发布时间。`summary`、`codes` 可以为空。
+- `headlines` 的条目可带 `topics`，例如 `["companies","international"]`。值来自同一次请求中的东财栏目编号：`market` 大盘分析、`sectors` 板块聚焦、`companies` 公司资讯、`domestic` 国内经济、`international` 国际经济、`industry` 产经资讯。标签可重叠，不命中这些栏目时省略该字段。不要按单值枚举处理，也不要从「全部」中移除无标签的报道。
+- `status` 为 `ok`、`partial`（部分栏目失败）或 `stale`（更新失败，保留旧数据）。没有可用数据返回 503。缓存时间、条数上限和限流策略见[资讯集成](docs/NEWS_SEARCH_INTEGRATION.md)。
+- `more` 非空时可将其原样作为同一栏目的查询参数 `more` 获取更早的内容。响应是**完整列表**，应替换而非追加。翻页边界按网关进程共享，传入已失效的游标会返回当前列表。不要构造上游页码或时间戳。
+- 搜索和自选筛选在客户端完成，接口不接收关键词或自选列表。自选按快讯关联的 `SH` / `SZ` 代码匹配，不是完整的个股历史或公告查询。
+
+### `GET /v1/news/article`
+
+`id` 必须来自网关当前的栏目列表，例如 `/v1/news/article?id=202601050000000001`。返回结构化内容，不包含原始 HTML。`source` 为空时沿用列表来源。
+
+```json
+{
+  "source": "示例媒体",
+  "blocks": [
+    { "kind": "heading", "text": "进展" },
+    { "kind": "paragraph", "text": "公司发布公告。", "emphasis": [[4, 6]] },
+    { "kind": "image", "alt": "" }
+  ]
+}
+```
+
+`emphasis` 可选，标记原文加粗部分。每对偏移量按 UTF-16 代码单元计算，包含起点，不包含终点。快讯的 `summary` 不一定是全文，点击后应请求正文；篇幅短的消息也可能只有一个段落。正文不可用时可展示已有摘要，并提供重试和 `https://finance.eastmoney.com/a/{id}.html` 原文入口。
+
+### `GET /v1/news/image`
+
+`id` 指定已缓存正文，`index` 是图片在整个 `blocks` 数组中的下标，从 0 开始。例如上例传 `index=2`。网关只读取正文中允许的图片地址，不接受 URL 参数。返回 JSON：`mime` 为 `image/jpeg`、`image/png` 或 `image/webp`，`base64` 是不含前缀的 Base64 内容。原始图片上限 1,400,000 字节。
 
 ### `POST /v1/news/search`
 
-资讯只通过 Gateway 服务端调用东方财富妙想，客户端不直连上游。请求示例：
+旧客户端的兼容接口，由 Gateway 调用东方财富妙想，需配置 `MX_APIKEY`。请求示例：
 
 ```json
 {
@@ -585,12 +639,13 @@ token 只在这一次请求的地址里出现，跳转后地址栏只保留用�
 | 400 | JSON、代码、周期或参数无效（含自选分组/股票校验失败、restore 缺少有效 updatedAt） |
 | 401 | Bearer Token 缺失或错误 |
 | 403 | 账号历史、进度、稍后再看或收藏接口的 B 站登录或 CSRF 凭据失效；收藏夹不属于当前账号或已不可用 |
-| 404 | 路径不存在、自选分组不存在或 restore 快照不存在 |
+| 404 | 路径、自选分组或 restore 快照不存在，或资讯编号、正文图片不在当前缓存中 |
 | 405 | HTTP 方法不支持 |
 | 409 | 自选同步冲突、未同步自选、未加星或重复目标价；关注接口未登录；B 站身份/会话代际或二维码已变化 |
 | 413 | 请求正文超过上限（进度和稍后再看写入各 4 KiB，其余默认 64 KiB） |
 | 422 | 分组超限、兼容写入可能丢失分组、目标价方向不符或数量超限、稍后再看列表已满 |
-| 429 | 账号和来源 IP 的请求数超过限额，或资讯上游限流、额度耗尽 |
-| 501 | 资讯、自选、盯盘、信息流、媒体或 B 站账号服务未配置或未启用 |
+| 429 | 账号和来源 IP 的请求数超过限额，资讯翻页或内容请求过快，或旧版妙想限流、额度耗尽 |
+| 501 | 旧版妙想检索、自选、盯盘、信息流、媒体或 B 站账号服务未配置或未启用 |
 | 502 | 上游行情、资讯或视频服务不可用或返回无效数据 |
+| 503 | 新版资讯列表无可用数据、正文不可用或图片不受支持 |
 | 504 | 资讯上游请求超时 |

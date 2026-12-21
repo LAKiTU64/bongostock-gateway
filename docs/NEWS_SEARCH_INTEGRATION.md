@@ -1,22 +1,45 @@
-# 资讯检索：配置与接口
+# 资讯：栏目、正文与检索
 
-客户端的「资讯」页和证券详情的资讯入口都通过 `POST /v1/news/search` 查询。网关根据请求生成检索词，访问东方财富妙想 `news-search`，再过滤、排序并返回结果。它不定时扫描公告，也不向盯盘服务发送事件。
+## 要闻、快讯和自选
 
-## 启用与验证
+新版客户端只请求这三个东方财富栏目，无需 `MX_APIKEY`，不调用大模型或第三方搜索。列表、正文、配图仍须通过网关鉴权。接口格式见 [HTTP API](../API.md)，验证命令见[部署指南](SERVER_DEPLOYMENT.md#6-安装并启动-systemd-服务)。
+
+| 页面 | 数据 | 更新方式 |
+| --- | --- | --- |
+| 要闻 | [证券聚焦](https://finance.eastmoney.com/a/czqyw.html)，保留栏目顺序 | 首次 20 条，按需向前翻页，最多 120 条。首页缓存 10 分钟。 |
+| 快讯 | [股市直播](https://kuaixun.eastmoney.com/zhibo.html)和[全球快讯](https://kuaixun.eastmoney.com/7_24.html)，按时间倒序合并 | 首次每个栏目 50 条，每个栏目最多 200 条。首页缓存 2 分钟。 |
+| 自选、个股详情 | 客户端按快讯明确标注的沪深证券代码过滤 | 自选默认看全部，可按分组或单只股票筛选。不逐股检索，不将板块消息分配给全体成分股。 |
+| 搜索 | 客户端匹配已加载的标题、摘要、证券代码 | 加载更早的资讯可扩大范围。不是全网或历史全文搜索。 |
+
+「证券聚焦」的 `columns` 可同时包含多个东财栏目编号。网关选取[大盘分析](https://stock.eastmoney.com/a/cdpfx.html)（407）、[板块聚焦](https://stock.eastmoney.com/a/cbkjj.html)（408）、[公司资讯](https://finance.eastmoney.com/a/cgsxw.html)（354）、[国内经济](https://finance.eastmoney.com/a/cgnjj.html)（350）、[国际经济](https://finance.eastmoney.com/a/cgjjj.html)（351）和[产经资讯](https://finance.eastmoney.com/a/ccjxw.html)（355）作为筛选标签。一次拉取即可完成映射，不再请求这六个栏目。无对应标签时保留在全部要闻中，不按标题猜分类。
+
+网关在进程内共享公开栏目缓存，合并同一栏目并发请求。以文章编号或同日规范化标题去重，补齐较长的摘要和关联代码。客户端还可折叠同一只股票在 10 分钟内的重复开盘涨跌停或同幅度涨跌报道，保留每篇原文；不同幅度、方向和多股消息不合并。用户的自选分组、搜索词、已读状态不进入公共缓存。资讯不会触发盯盘事件。
+
+正文只在点开后加载，返回纯文本段落、小标题、加粗位置及配图占位。图片接近阅读位置时再取。仅接受已缓存文章中的指定图片，不接受外部传入的 URL。正文、图片分别缓存 15 分钟，最多保留 64 篇和 8 张。`BONGOSTOCK_NEWS_TIMEOUT_MS` 同样约束新接口的单次上游请求，上限 6 秒。
+
+上游为公开网页及其数据接口，可能调整结构、限流或暂停访问。没有后台轮询任务。翻页成功后同一栏目的下次翻页至少间隔 3 秒；未命中的正文和图片请求分别至少间隔 600 和 500 毫秒。连续点开时，每类最多允许一个新请求等待下一个时段；同一资源合并请求，超出的不同资源返回 429。失败后至少等待 1 分钟再向上游重试。遇到上游 HTTP 429 暂停该站点至少 5 分钟，HTTP 403 或访问验证页至少 1 小时，并尊重更长的 `Retry-After`。两个快讯栏目共用站点，可能同时受影响。
+
+列表部分受影响时返回 `partial`，只剩缓存时返回 `stale`。超过 24 小时未成功更新的栏目不再返回；没有可用栏目时返回 503。正文暂不可用时，客户端保留已有摘要及原文入口。实现与测试见[栏目与缓存](../src/providers/eastmoneyNews.ts)、[正文解析](../src/providers/eastmoneyArticle.ts)、[模拟上游测试](../test/eastmoneyNews.test.ts)。
+
+## 旧版妙想检索
+
+以下配置、查询参数和错误码仅针对 `POST /v1/news/search`。网关根据旧客户端的请求生成检索词，访问东方财富妙想 `news-search`，再过滤、排序并返回结果。
+
+### 启用与验证
 
 在网关进程环境中配置下表变量。使用仓库的 systemd 模板时，修改 `/etc/bongostock-gateway.env` 后重启对应服务。客户端不需要、也不应持有上游密钥。
 
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| `MX_APIKEY` | 空 | 为空时不启用资讯，行情、盯盘和视频仍可使用。 |
+| `MX_APIKEY` | 空 | 为空时仅停用旧版妙想检索。 |
 | `BONGOSTOCK_NEWS_TIMEOUT_MS` | 15000 | 单次上游请求超时，范围 2000～60000 毫秒。 |
 | `BONGOSTOCK_NEWS_CACHE_MS` | 300000 | 检索结果缓存时间，范围 10000～3600000 毫秒。 |
 
-1. 用自己的网关 token 访问 `GET /v1/capabilities`。`news.enabled=true` 表示网关配置了资讯服务，不代表上游密钥有效或仍有额度。
+1. 用自己的网关 token 访问 `GET /v1/capabilities`。`news.enabled=true` 表示网关配置了妙想检索，不代表上游密钥有效或仍有额度。
 2. 带 `Authorization: Bearer <token>` 和 `Content-Type: application/json` 请求 `POST /v1/news/search`。最小验证可用 `{"scope":"market","depth":"compact"}`。完整命令见[部署指南](SERVER_DEPLOYMENT.md#6-安装并启动-systemd-服务)。
 3. 检查 `meta.provider`、`meta.cached`、`stats` 和 `items`。验证真实上游时，缓存命中不能证明密钥仍有效。不要将网关 token、上游密钥或包含凭据的请求头写入日志。
 
-## 查询条件
+### 查询条件
 
 | `scope` | 默认 `preset` | 支持的预设 |
 | --- | --- | --- |
@@ -47,7 +70,7 @@
 - `types` 缺省时包含新闻 `news`、公告 `announcement`、研报 `report` 和外部内容 `external`。指定时必须是非空数组。
 - `sort` 默认 `default`，保持检索顺序。`newest` 和 `oldest` 按发布时间排序，同一时间保持原顺序，无法确定时间的条目排在最后。
 
-## 从检索词到结果
+### 从检索词到结果
 
 网关向 `https://mkapi2.dfcfs.com/finskillshub/api/claw/news-search` 发送包含 `query` 的 JSON，使用 `apikey` 请求头。时间范围会加入检索词，网关还会对结果再按时间过滤。上游不直接接收客户端的网关 token。
 
@@ -63,14 +86,14 @@
 | `stats` | `upstreamCount`、`duplicateCount`、`filteredTypeCount`、`outOfRangeCount`、`returnedCount` 分别统计上游条数、去重数、类型过滤数、时间范围外条数和主列表返回数。 |
 | `meta` | `provider`、`sort`、`timeRange`、`depth`、`retrievedAt` 和 `cached`。 |
 
-## 排错
+### 排错
 
 | 现象 | 检查项 |
 | --- | --- |
 | `200` 但无结果 | 检查 `stats`、范围外列表和类型条件；上游也可能返回空列表。 |
 | `400` / `401` | 检查参数、个股名称与代码，或网关 Bearer token。 |
 | `429` | 区分网关限流、上游限流和妙想当日额度耗尽。 |
-| `501` | 当前进程未配置资讯服务，检查实际加载的环境文件。 |
+| `501` | 当前进程未配置妙想检索，检查实际加载的环境文件。 |
 | `502` / `504` | 上游请求失败、返回异常或超时。若客户端先报超时，核对客户端、反向代理与网关各自的超时设置。 |
 
 实现见[参数校验](../src/validation.ts)、[妙想适配器](../src/providers/mxNews.ts)和[模拟上游测试](../test/mxNews.test.ts)。测试不需要真实密钥。

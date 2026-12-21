@@ -20,9 +20,13 @@
 
 网关通过哔哩哔哩的网页接口获取视频列表、封面和播放流，并为已登录用户提供关注、稍后再看、历史、播放进度及收藏夹功能。V2EX 热门列表由 V2EX 提供。这些服务不是本项目的一部分，接口和访问条件可能变化。视频、图片和文字等内容的权利归各自权利人所有，不适用本仓库的代码许可证。
 
-## 东方财富妙想资讯
+## 东方财富资讯
 
-可选资讯能力通过部署者自行提供的 API Key 请求东方财富妙想 `news-search`。本仓库没有复制或重新发布妙想 Skill 包代码，也不包含任何 API Key。接口格式、额度、可用性、内容许可和使用条款可能变化，部署者应自行确认并遵守上游规则。
+网关按需访问东方财富的[证券聚焦](https://finance.eastmoney.com/a/czqyw.html)、[股市直播](https://kuaixun.eastmoney.com/zhibo.html)、[全球快讯](https://kuaixun.eastmoney.com/7_24.html)及相应原文和配图。网页数据接口不保证持续可用。文章和图片的权利归各自权利人所有，不适用本仓库的代码许可证。部署和使用时须遵守上游的访问与内容使用规则。
+
+## 东方财富妙想资讯（旧客户端）
+
+旧版检索通过部署者自行提供的 API Key 请求东方财富妙想 `news-search`。本仓库没有复制或重新发布妙想 Skill 包代码，也不包含任何 API Key。接口格式、额度、可用性、内容许可和使用条款可能变化，部署者应自行确认并遵守上游规则。
 
 ## Allo
 
@@ -31,3 +35,47 @@
 - License: [SIL Open Font License 1.1](https://github.com/joshpuckett/allo/blob/main/OFL.txt)
 
 Web 自选管理页的 BongoStock 字标使用 Allo 字形转换的 SVG 路径。
+
+## parse5 7.3.0
+
+解析资讯正文的 HTML。MIT。
+
+```text
+Copyright (c) 2013-2019 Ivan Nikulin (ifaaan@gmail.com, https://github.com/inikulin)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+## entities 6.0.1
+
+parse5 使用的 HTML 实体解析库。BSD-2-Clause。
+
+```text
+Copyright (c) Felix Böhm
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+
+Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+
+THIS IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS,
+EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```

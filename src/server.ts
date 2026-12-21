@@ -4,6 +4,7 @@ import { URL } from 'node:url'
 
 import { OWNER_ID, type GatewayConfig } from './config.js'
 import type { FeedProvider, MarketProvider, MediaProvider, MediaUpstream, NewsProvider } from './types.js'
+import { EastmoneyNews, type NewsFeedProvider } from './providers/eastmoneyNews.js'
 import type { BiliAuthService } from './providers/biliAuth.js'
 import type { BiliWatchLaterService } from './providers/biliWatchLater.js'
 import type { BiliHistoryService } from './providers/biliHistory.js'
@@ -163,6 +164,7 @@ export function createGatewayServer(
   provider: MarketProvider,
   newsProvider?: NewsProvider,
   createAccountServices: (id: string) => AccountServices = () => ({}),
+  newsFeed: NewsFeedProvider = new EastmoneyNews(config.newsTimeoutMs),
 ): Server {
   const rateWindows = new Map<string, RateWindow>()
   const byToken = new Map<string, GatewayAccount>()
@@ -286,6 +288,7 @@ export function createGatewayServer(
           search: true,
           trends: ['intraday', 'five-day'],
           klines: ['day'],
+          newsFeed: { provider: 'eastmoney', sections: ['headlines', 'wire'], article: true },
           news: {
             enabled: newsProvider?.enabled === true,
             ...(newsProvider?.enabled === true
@@ -307,6 +310,42 @@ export function createGatewayServer(
           watchlist: watchlist !== undefined,
           ...(monitor && { monitor: true }),
         })
+        return
+      }
+
+      if (path === '/v1/news/feed' && method === 'GET') {
+        const params = url.searchParams
+        const section = params.get('section')
+        const more = params.get('more')
+        const unexpected = [...params.keys()].some(key => !['section', 'more'].includes(key) || params.getAll(key).length !== 1)
+        if (unexpected || (section !== 'headlines' && section !== 'wire')
+          || (more !== null && !/^[0-9_]{1,41}$/.test(more))) {
+          throw new RequestValidationError('资讯频道或翻页参数无效')
+        }
+        json(response, 200, await withinTimeout(newsFeed.feed(section, more ?? ''), config.newsTimeoutMs + 1_000))
+        return
+      }
+
+      if (path === '/v1/news/article' && method === 'GET') {
+        const id = url.searchParams.get('id')
+        if (url.searchParams.size !== 1 || !id || !/^\d{18}$/.test(id)) {
+          throw new RequestValidationError('资讯编号无效')
+        }
+        const article = await withinTimeout(newsFeed.article(id), config.newsTimeoutMs + 1_000)
+        json(response, 200, {
+          source: article.source,
+          blocks: article.blocks.map(block => block.kind === 'image' ? { kind: 'image', alt: block.alt } : block),
+        })
+        return
+      }
+
+      if (path === '/v1/news/image' && method === 'GET') {
+        const id = url.searchParams.get('id')
+        const index = url.searchParams.get('index')
+        if (url.searchParams.size !== 2 || !id || !/^\d{18}$/.test(id) || !index || !/^(?:0|[1-9]\d{0,2})$/.test(index)) {
+          throw new RequestValidationError('图片参数无效')
+        }
+        json(response, 200, await withinTimeout(newsFeed.image(id, Number(index)), config.newsTimeoutMs + 1_000))
         return
       }
 

@@ -13,7 +13,7 @@ BongoStock 客户端
       Nginx ───── HTTP 80（ACME 验证和跳转）
         │ HTTP 127.0.0.1:8787
         ▼
-bongostock-gateway ───── 行情 / 星标盯盘 / 可选妙想资讯 / B 站视频
+bongostock-gateway ───── 行情 / 星标盯盘 / 东方财富资讯 / B 站视频
         └─────────────── 按账号保存自选、快照、盯盘状态和 B 站会话
 ```
 
@@ -92,7 +92,7 @@ EOF
 unset TOKEN_VALUE
 ```
 
-通过受信渠道将 token 交给对应账号使用者，不要将环境文件、token 或会话文件发到聊天、Issue、日志或截图中。配置资讯时将妙想密钥写入 `MX_APIKEY`，详见[资讯集成](NEWS_SEARCH_INTEGRATION.md)。密钥只由网关持有。
+通过受信渠道将 token 交给对应账号使用者，不要将环境文件、token 或会话文件发到聊天、Issue、日志或截图中。新版资讯无需额外密钥。若要保留旧客户端的妙想检索，网关仍可配置 `MX_APIKEY`，详见[资讯集成](NEWS_SEARCH_INTEGRATION.md)。密钥只由网关持有。
 
 ## 6. 安装并启动 systemd 服务
 
@@ -114,7 +114,19 @@ unset TOKEN_VALUE
 
 `/healthz` 只证明进程响应。`/v1/capabilities` 应返回 `watchlist: true` 和 `monitor: true`。可用相同鉴权头访问 `GET /v1/watchlist/monitor?brief=1` 检查盯盘摘要，用 `GET /v1/bili/status` 检查账号接口，未登录时返回 `logged: false` 属于正常情况。
 
-配置资讯后，`news.enabled` 应为 `true`。真实检索验证示例：
+新版资讯检查 `newsFeed.sections`，然后分别验证两个列表的 `status`、`checkedAt` 和 `items`。此操作会在缓存未命中时请求东方财富。先更新网关，再切换客户端；不需要迁移账号数据。
+
+```bash
+TOKEN_VALUE="$(sudo sed -n 's/^BONGOSTOCK_TOKEN=//p' /etc/bongostock-gateway.env)"
+for section in headlines wire; do
+  curl --fail --silent --show-error -H "Authorization: Bearer ${TOKEN_VALUE}" \
+    "http://127.0.0.1:8787/v1/news/feed?section=${section}" |
+    node -e 'const r = JSON.parse(require("node:fs").readFileSync(0, "utf8")); console.log(process.argv[1], r.status, r.checkedAt, r.items.length)' "$section"
+done
+unset TOKEN_VALUE
+```
+
+仅兼容旧客户端时验证妙想检索：配置后 `news.enabled` 应为 `true`。以下请求可能消耗妙想额度：
 
 ```bash
 TOKEN_VALUE="$(sudo sed -n 's/^BONGOSTOCK_TOKEN=//p' /etc/bongostock-gateway.env)"

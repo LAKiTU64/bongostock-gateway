@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      parse5:
+        specifier: 7.3.0
+        version: 7.3.0
       stock-api:
         specifier: 2.7.3
         version: 2.7.3
@@ -23,6 +26,13 @@ packages:
 
   '@types/node@22.20.1':
     resolution: {integrity: sha512-EANqOCF9QFyra+4pfxUcX9STKJpCLjMbObVzljIJomAWSnuSIEAvyzEU53GaajbXJEgdh0iEcPL+DGvpUd4k1Q==}
+
+  entities@6.0.1:
+    resolution: {integrity: sha512-aN97NXWF6AWBTahfVOIrB/NShkzi5H7F9r1s9mD3cDj4Ko5f2qhhVoYMibXF7GlLveb/D2ioWay8lxI97Ven3g==}
+    engines: {node: '>=0.12'}
+
+  parse5@7.3.0:
+    resolution: {integrity: sha512-IInvU7fabl34qmi9gY8XOVxhYyMyuH2xUNpb2q8/Y+7552KlejkRvqvD19nMoUW/uQGGbqNpA6Tufu5FL5BZgw==}
 
   stock-api@2.7.3:
     resolution: {integrity: sha512-Glz7ofEqSViYPmspN6uR2dX9PGneK9V2a/8Tdv3tdMUr0CAm+G4bf4SDNoxgmkwCoGCZF0GV5c55X0Rqayw3pA==}
@@ -42,6 +52,12 @@ snapshots:
   '@types/node@22.20.1':
     dependencies:
       undici-types: 6.21.0
+
+  entities@6.0.1: {}
+
+  parse5@7.3.0:
+    dependencies:
+      entities: 6.0.1
 
   stock-api@2.7.3: {}
 

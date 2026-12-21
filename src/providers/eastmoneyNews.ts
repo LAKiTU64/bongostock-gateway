@@ -4,6 +4,7 @@ import { parseArticle, type NewsArticle } from './eastmoneyArticle.js'
 
 export type NewsSection = 'headlines' | 'wire'
 type Channel = 'focus' | 'live' | 'global'
+type Source = Channel | { code: string }
 // These are the site's own column IDs. They are not exclusive labels.
 const topics = [
   [407, 'market'], [408, 'sectors'], [354, 'companies'],
@@ -68,9 +69,10 @@ async function fitNewsImage(bytes: Buffer): Promise<NewsImage> {
 const minute = 60_000
 const maxStaleAge = 24 * 60 * minute
 const channels: Record<NewsSection, Channel[]> = { headlines: ['focus'], wire: ['live', 'global'] }
-const ttl = { focus: 10 * minute, live: 2 * minute, global: 2 * minute }
-const maxItems = { focus: 120, live: 200, global: 200 }
-const size = { focus: 20, live: 50, global: 50 }
+const ttl = { focus: 10 * minute, live: 2 * minute, global: 2 * minute, security: 2 * minute }
+const maxItems = { focus: 120, live: 200, global: 200, security: 200 }
+const size = { focus: 20, live: 50, global: 50, security: 20 }
+const maxSecurities = 64
 const listHost = 'https://np-listapi.eastmoney.com'
 const wireHost = 'https://np-weblist.eastmoney.com'
 const articleHost = 'https://finance.eastmoney.com'
@@ -97,7 +99,7 @@ function toCodes(value: unknown) {
   }
   return [...codes]
 }
-function normalize(raw: unknown, channel: Channel): FeedStory | undefined {
+function normalize(raw: unknown, channel: Channel | 'security'): FeedStory | undefined {
   if (!isRecord(raw) || typeof raw.code !== 'string' || !storyId.test(raw.code)) return
   const date = clean(raw.showTime)
   const publishedAt = date.replace(' ', 'T') + '+08:00'
@@ -111,7 +113,11 @@ function normalize(raw: unknown, channel: Channel): FeedStory | undefined {
     if (!summary) summary = dispatch[2]!.trim()
   }
   if (!title || title.length > 500) return
-  if (summary.startsWith('【' + title + '】')) summary = summary.slice(title.length + 2).trim()
+  // Editors sometimes extend the headline but leave the shorter one in the lead.
+  const prefix = /^【([^】]+)】/.exec(summary)?.[1]
+  if (prefix && (prefix === title || (prefix.length >= 8 && title.startsWith(prefix)))) {
+    summary = summary.slice(prefix.length + 2).trim()
+  }
   const columns = channel === 'focus' && Array.isArray(raw.columns) ? new Set(raw.columns) : undefined
   const labels = topics.filter(([id]) => columns?.has(id)).map(([, key]) => key)
   const item = {
@@ -123,9 +129,34 @@ function normalize(raw: unknown, channel: Channel): FeedStory | undefined {
   if (Buffer.byteLength(JSON.stringify(item)) <= 4000) return item
 }
 
-export function decodePage(channel: Channel, raw: unknown, cursor: string): Page {
+function symbol(code: string) {
+  return (code.startsWith('SH') ? '1.' : '0.') + code.slice(2)
+}
+
+function securityPage(code: string, data: RecordValue, cursor: string): Page {
+  const page = Number(cursor || '1')
+  const rows = data.list
+  if (!Array.isArray(rows) || Number(data.page_index) !== page) throw new Error('Invalid security news page')
+  const items: FeedStory[] = []
+  for (const row of rows.slice(0, size.security)) {
+    // The stock page also carries creator posts. Never fetch a URL from a row.
+    if (!isRecord(row) || row.Np_dst !== 'CMS') continue
+    const story = normalize({
+      code: row.Art_Code, title: row.Art_Title, showTime: row.Art_ShowTime, stockList: [symbol(code)],
+    }, 'security')
+    if (story) items.push(story)
+  }
+  if (rows.length && !items.length) throw new Error('No usable security news rows')
+  // "totle_hits" is the field spelling in the public stock feed.
+  const total = Number(data.totle_hits)
+  const full = rows.length >= size.security && (!Number.isFinite(total) || page * size.security < total)
+  return { items, next: full ? String(page + 1) : '' }
+}
+
+export function decodePage(channel: Source, raw: unknown, cursor: string): Page {
   if (!isRecord(raw) || !isRecord(raw.data) || String(raw.code) !== '1') throw new Error('Invalid Eastmoney news response')
   const data = raw.data
+  if (typeof channel !== 'string') return securityPage(channel.code, data, cursor)
   const rows = channel === 'focus' ? data.list : data.fastNewsList
   if (!Array.isArray(rows)) throw new Error('Missing Eastmoney list')
   const items = rows.slice(0, size[channel]).map(row => normalize(row, channel)).filter((s): s is FeedStory => !!s)
@@ -161,7 +192,14 @@ function combine(items: FeedStory[], sort: boolean, existing?: Set<string>) {
   return sort ? result.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt)) : result
 }
 
-function listUrl(channel: Channel, cursor: string, now: number) {
+function listUrl(channel: Source, cursor: string, now: number) {
+  if (typeof channel !== 'string') {
+    const params = new URLSearchParams({
+      client: 'web', type: '1', cfh: '0', mTypeAndCode: symbol(channel.code),
+      pageIndex: cursor || '1', pageSize: String(size.security), traceId: String(now),
+    })
+    return listHost + '/comm/web/getListInfo?' + params
+  }
   const common = { client: 'web', req_trace: String(now) }
   if (channel === 'focus') {
     const params = new URLSearchParams({
@@ -176,6 +214,7 @@ function listUrl(channel: Channel, cursor: string, now: number) {
 }
 
 type Cache = {
+  source: Source
   items: FeedStory[]
   next: string
   checked: number
@@ -185,8 +224,8 @@ type Cache = {
   nextPageAt: number
   pending?: Promise<void>
 }
-function empty(): Cache {
-  return { items: [], next: '', checked: 0, retry: 0, failed: false, olderFailed: false, nextPageAt: 0 }
+function empty(source: Source): Cache {
+  return { source, items: [], next: '', checked: -Infinity, retry: 0, failed: false, olderFailed: false, nextPageAt: 0 }
 }
 function unavailable() {
   return Object.assign(new Error('资讯暂时不可用'), { statusCode: 503 })
@@ -211,6 +250,7 @@ async function readLimited(response: Response, limit: number) {
 
 export interface NewsFeedProvider {
   feed(section: NewsSection, more?: string): Promise<NewsEdition>
+  security(code: string, more?: string): Promise<NewsEdition>
   article(id: string): Promise<NewsArticle>
   image(id: string, index: number): Promise<NewsImage>
 }
@@ -218,12 +258,14 @@ export interface NewsFeedProvider {
 // Only public data lives in this cache. No watchlist, search term, credential or
 // per-user notification state goes to Eastmoney or into the cache key.
 export class EastmoneyNews implements NewsFeedProvider {
-  private readonly feeds: Record<Channel, Cache> = { focus: empty(), live: empty(), global: empty() }
+  private readonly feeds: Record<Channel, Cache> = { focus: empty('focus'), live: empty('live'), global: empty('global') }
+  private readonly securities = new Map<string, Cache>()
   private readonly suspended = new Map<string, number>()
   private readonly articles = new Map<string, { until: number, value: Promise<NewsArticle> }>()
   private readonly images = new Map<string, { until: number, value: Promise<NewsImage> }>()
   private readonly visibleWire = new Set<string>()
   private readonly gates = {
+    security: { interval: 500, next: 0, waiting: false },
     article: { interval: 600, next: 0, waiting: false },
     image: { interval: 500, next: 0, waiting: false },
   }
@@ -267,17 +309,18 @@ export class EastmoneyNews implements NewsFeedProvider {
     return text
   }
 
-  private load(channel: Channel, older: boolean) {
-    const feed = this.feeds[channel]
+  private load(feed: Cache, older: boolean) {
     if (feed.pending) return feed.pending
+    const channel = typeof feed.source === 'string' ? feed.source : 'security'
     const now = this.now()
-    if (feed.retry > now || (older ? !feed.next : feed.items.length && feed.checked + ttl[channel] > now)) return
+    if (feed.retry > now || (older ? !feed.next : feed.checked + ttl[channel] > now)) return
     const cursor = older ? feed.next : ''
-    feed.pending = this.get(listUrl(channel, cursor, now))
+    const read = () => this.get(listUrl(feed.source, cursor, now))
+    feed.pending = (channel === 'security' ? this.paced('security', read) : read())
       .then((text) => {
-        const page = decodePage(channel, JSON.parse(text), cursor)
+        const page = decodePage(feed.source, JSON.parse(text), cursor)
         const latest = page.items.map(i => i.publishedAt).sort().at(-1)
-        if (!older && channel !== 'focus' && latest && feed.items[0] && latest < feed.items[0].publishedAt) {
+        if (!older && channel !== 'focus' && feed.items[0] && (!latest || latest < feed.items[0].publishedAt)) {
           throw unavailable()
         }
         // Keep the existing tail only when the new head overlaps. Never
@@ -307,11 +350,22 @@ export class EastmoneyNews implements NewsFeedProvider {
   }
 
   async feed(section: NewsSection, more = ''): Promise<NewsEdition> {
-    const names = channels[section]
-    const views = names.map(name => this.feeds[name])
+    return this.edition(channels[section].map(name => this.feeds[name]), more, section === 'wire')
+  }
+
+  async security(code: string, more = ''): Promise<NewsEdition> {
+    if (!/^(SH|SZ)\d{6}$/.test(code)) throw Object.assign(new Error('证券代码格式不受支持'), { statusCode: 400 })
+    const view = this.securities.get(code) ?? empty({ code })
+    this.securities.delete(code)
+    if (this.securities.size >= maxSecurities) this.securities.delete(this.securities.keys().next().value!)
+    this.securities.set(code, view)
+    return this.edition([view], more, false)
+  }
+
+  private async edition(views: Cache[], more: string, wire: boolean): Promise<NewsEdition> {
     // A cursor only names an existing, shared page boundary. It is never
     // interpolated into a request or used to create a new cache key.
-    const usable = (f: Cache) => f.items.length > 0 && this.now() - f.checked < maxStaleAge
+    const usable = (f: Cache) => this.now() - f.checked < maxStaleAge
     const marker = () => {
       const cursors = views.map(f => usable(f) ? f.next : '')
       return cursors.some(Boolean) ? cursors.join('_') : ''
@@ -320,12 +374,11 @@ export class EastmoneyNews implements NewsFeedProvider {
     if (older && views.some(f => usable(f) && f.next && f.nextPageAt > this.now())) throw tooSoon()
     // A missing or expired peer must not prevent paging the healthy channel.
     // Only its first page is eligible for recovery.
-    await Promise.all(names.map(name => this.load(name, older && usable(this.feeds[name]))))
+    await Promise.all(views.map(view => this.load(view, older && usable(view))))
     const available = views.filter(usable)
     if (!available.length) throw unavailable()
     const issues = views.filter(f => f.failed || !available.includes(f) || (older && f.olderFailed)).length
-    const wire = section === 'wire'
-    const items = combine(available.flatMap(f => f.items), wire, wire ? this.visibleWire : undefined)
+    const items = wire ? combine(available.flatMap(f => f.items), true, this.visibleWire) : available[0]!.items
     if (wire) {
       this.visibleWire.clear()
       for (const item of items) this.visibleWire.add(item.id)
@@ -341,7 +394,7 @@ export class EastmoneyNews implements NewsFeedProvider {
   // Switching stories quickly must not turn a perfectly readable dispatch
   // into a summary. Hold at most one cache miss per kind until its next slot.
   // Reject excess work before caching, and check upstream backoff at dispatch.
-  private paced<T>(kind: 'article' | 'image', read: () => Promise<T>): Promise<T> {
+  private paced<T>(kind: keyof EastmoneyNews['gates'], read: () => Promise<T>): Promise<T> {
     const gate = this.gates[kind]
     if (gate.waiting) throw tooSoon()
     const start = () => {
@@ -357,7 +410,8 @@ export class EastmoneyNews implements NewsFeedProvider {
 
   async article(id: string): Promise<NewsArticle> {
     const now = this.now()
-    if (!storyId.test(id) || !Object.values(this.feeds).some(f => now - f.checked < maxStaleAge && f.items.some(item => item.id === id))) {
+    const contains = (f: Cache) => now - f.checked < maxStaleAge && f.items.some(item => item.id === id)
+    if (!storyId.test(id) || ![...Object.values(this.feeds), ...this.securities.values()].some(contains)) {
       throw Object.assign(new Error('请先刷新资讯列表'), { statusCode: 404 })
     }
     const cached = this.articles.get(id)

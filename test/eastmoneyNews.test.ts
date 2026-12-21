@@ -16,6 +16,11 @@ const item = (n: number, title = `测试消息${n}`) => ({
 })
 const focus = (list: unknown[]) => ({ code: '1', data: { list } })
 const flash = (fastNewsList: unknown[], sortEnd = '1234567890123456') => ({ code: 1, data: { fastNewsList, sortEnd } })
+const stockStory = (n: number) => ({
+  Np_dst: 'CMS', Art_Code: item(n).code, Art_Title: item(n).title, Art_ShowTime: item(n).showTime,
+})
+const securityList = (list: unknown[], page = 1, total = list.length) =>
+  ({ code: 1, data: { list, page_index: page, page_size: 20, totle_hits: total } })
 const mockFetch = (handler: (url: URL) => Response): typeof fetch => async (url, options) => {
   assert.equal(options?.redirect, 'error')
   assert.equal(new Headers(options?.headers).has('Authorization'), false)
@@ -33,6 +38,11 @@ test('headlines keep editorial order, source and original text, not duplicated s
   assert.deepEqual(items[0], {
     id: first.code, title: '头条', source: '测试报', summary: '甲&乙 上市', codes: [], publishedAt: '2026-01-05T09:30:00+08:00',
   })
+  const leads = decodePage('focus', focus([
+    { ...item(3, '某公司公布年度报告及股东分红方案'), summary: '【某公司公布年度报告】本周发布。' },
+    { ...item(4, '某公司公布年度报告'), summary: '【交易所消息】本周发布。' },
+  ]), '')
+  assert.deepEqual(leads.items.map(s => s.summary), ['本周发布。', '【交易所消息】本周发布。'])
   assert.throws(() => decodePage('focus', focus([]), ''))
   assert.throws(() => decodePage('live', { code: '0', data: flash([first]).data }, ''))
   assert.throws(() => decodePage('global', flash([{ ...first, showTime: '昨天' }]), ''))
@@ -61,6 +71,94 @@ test('headlines use multiple editorial columns in one request; uncategorised row
     ['market', 'sectors', 'domestic', 'industry'], undefined,
   ])
   assert.equal(decodePage('live', flash([{ ...item(1), columns: [354] }]), '').items[0]?.topics, undefined)
+})
+
+test('stock pages accept only dated CMS rows, without following publisher-provided URLs', () => {
+  const source = { code: 'SZ002428' }
+  const row = { ...stockStory(1), Art_Title: '<b>新材料</b>公司成立', Art_Url: 'http://example.test/wrong' }
+  const payload = securityList([
+    row, { ...stockStory(2), Np_dst: 'CFH' }, null,
+    { ...stockStory(3), Art_ShowTime: '上午' }, { ...stockStory(4), Art_Code: 123 },
+  ])
+  assert.deepEqual(decodePage(source, payload, ''), {
+    items: [{ id: row.Art_Code, title: '新材料公司成立', codes: [source.code], source: '东方财富',
+      publishedAt: '2026-01-05T09:30:00+08:00', summary: '' }],
+    next: '',
+  })
+  assert.throws(() => decodePage(source, payload, '2'))
+  assert.throws(() => decodePage(source, securityList([{}]), ''))
+  assert.throws(() => decodePage(source, { code: 0, data: payload.data }, ''))
+  assert.deepEqual(decodePage(source, securityList([]), ''), { items: [], next: '' })
+})
+
+test('stock feed pages independently per exchange and code, deduplicates overlaps and admits only known articles', async () => {
+  let now = start
+  const calls: string[] = []
+  const news = new EastmoneyNews(3000, mockFetch(url => {
+    if (url.hostname === 'finance.eastmoney.com') {
+      assert.equal(url.pathname, `/a/${item(23).code}.html`)
+      return new Response(html)
+    }
+    assert.equal(url.origin + url.pathname, 'https://np-listapi.eastmoney.com/comm/web/getListInfo')
+    const params = url.searchParams
+    assert.equal(params.get('cfh'), '0')
+    assert.equal(params.get('type'), '1')
+    assert.equal(params.get('pageSize'), '20')
+    const code = params.get('mTypeAndCode')
+    const page = Number(params.get('pageIndex'))
+    calls.push(`${code}:${page}`)
+    if (code === '1.000001') return Response.json(securityList([stockStory(91)]))
+    if (page === 1) return Response.json(securityList(Array.from({ length: 20 }, (_, i) => stockStory(i)), 1, 40))
+    return Response.json(securityList(Array.from({ length: 20 }, (_, i) =>
+      ({ ...stockStory(i + 19), Art_ShowTime: i ? '2025-12-20 10:10:00' : item(19).showTime })), page, 40))
+  }), () => now)
+  await assert.rejects(news.security('ZZ000001'), status(400))
+  const [a, b] = await Promise.all([news.security('SZ000001'), news.security('SZ000001')])
+  assert.deepEqual(a, b)
+  assert.equal(a.items.length, 20)
+  assert.equal(a.more, '2')
+  assert.equal(a.items[0]?.codes[0], 'SZ000001')
+  await assert.rejects(news.article(item(23).code), status(404))
+  now += 500
+  const sh = await news.security('SH000001', a.more)
+  assert.equal(sh.items[0]?.codes[0], 'SH000001')
+  assert.equal(sh.more, '')
+  now += 500
+  assert.deepEqual(await news.security('SZ000001', '999'), a)
+  const next = await news.security('SZ000001', a.more)
+  assert.equal(next.items.length, 39)
+  assert.equal(next.more, '')
+  assert.deepEqual(next.items.slice(0, 20), a.items)
+  assert.deepEqual(await news.security('SH000001'), sh)
+  assert.equal((await news.article(item(23).code)).source, '测试报')
+  assert.deepEqual(calls, ['0.000001:1', '1.000001:1', '0.000001:2'])
+})
+
+test('empty security pages are cached; failures preserve a recent edition but do not claim there are no stories', async () => {
+  let now = start
+  let calls = 0
+  const news = new EastmoneyNews(3000, mockFetch(() => {
+    calls++
+    if (calls === 1) return Response.json(securityList([]))
+    if (calls === 2) return Response.json(securityList([stockStory(1)]))
+    return new Response('busy', { status: 429 })
+  }), () => now)
+  const empty = await news.security('SZ159593')
+  assert.deepEqual(empty.items, [])
+  assert.equal(empty.status, 'ok')
+  now += 119_999
+  assert.deepEqual(await news.security('SZ159593'), empty)
+  now++
+  const fresh = await news.security('SZ159593')
+  assert.equal(fresh.items.length, 1)
+  now += 120_000
+  assert.deepEqual(await news.security('SZ159593'), { ...fresh, status: 'stale' })
+  now += 500
+  await assert.rejects(news.security('SH000001'), status(503))
+  await assert.rejects(news.feed('headlines'), status(503))
+  assert.equal(calls, 3)
+  now += 86_400_000
+  await assert.rejects(news.security('SZ159593'), status(503))
 })
 
 test('wire merges IDs and same-day headlines, unions explicit tags and sorts by time', async () => {
@@ -394,6 +492,7 @@ test('authenticated GETs work without a paid key and old clients retain their or
   const news = new EastmoneyNews(3000, mockFetch((url) => {
     if (url.href === picture) return new Response(Uint8Array.of(0xff, 0xd8, 0xff, 0xd9))
     if (url.hostname === 'finance.eastmoney.com') return new Response(html)
+    if (url.pathname.endsWith('getListInfo')) return Response.json(securityList([stockStory(2)]))
     return Response.json(focus([item(1)]))
   }))
   const server = createGatewayServer(config, {} as MarketProvider, undefined, undefined, news)
@@ -405,17 +504,24 @@ test('authenticated GETs work without a paid key and old clients retain their or
     const base = `http://127.0.0.1:${address.port}/v1/`
     const get = (path: string) => fetch(base + path, { headers: { Authorization: `Bearer ${config.token}` } })
     const id = item(1).code
-    for (const path of ['news/feed?section=headlines', `news/article?id=${id}`, `news/image?id=${id}&index=4`]) {
+    for (const path of ['news/feed?section=headlines', 'news/security?code=SZ002428', `news/article?id=${id}`, `news/image?id=${id}&index=4`]) {
       assert.equal((await fetch(base + path)).status, 401)
     }
     for (const path of ['news/feed', 'news/feed?section=watchlist', 'news/feed?section=wire&section=wire',
       'news/feed?section=wire&url=https://example.com', 'news/feed?section=headlines&more=bad',
+      'news/security', 'news/security?code=HK000001', 'news/security?code=SH600000&code=SZ000001',
+      'news/security?code=SZ002428&more=0', 'news/security?code=SZ002428&more=2&more=3',
+      'news/security?code=SZ002428&url=http://example.com', 'news/security?code=0.002428',
       'news/article?id=xyz', `news/article?id=${id}&url=bad`, `news/image?id=${id}&index=-1`]) {
       assert.equal((await get(path)).status, 400)
     }
-    const caps = await (await get('capabilities')).json() as { news: { enabled: boolean }, newsFeed: { sections: string[] } }
+    const caps = await (await get('capabilities')).json() as { news: { enabled: boolean }, newsFeed: { sections: string[], security: boolean } }
     assert.equal(caps.news.enabled, false)
     assert.deepEqual(caps.newsFeed.sections, ['headlines', 'wire'])
+    assert.equal(caps.newsFeed.security, true)
+    const stock = await get('news/security?code=SZ002428')
+    assert.equal(stock.status, 200)
+    assert.deepEqual((await stock.json() as { items: { codes: string[] }[] }).items[0]?.codes, ['SZ002428'])
     assert.equal((await get(`news/article?id=${id}`)).status, 404)
     assert.equal((await get('news/feed?section=headlines')).status, 200)
     const article = await get(`news/article?id=${id}`)

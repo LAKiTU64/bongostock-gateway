@@ -288,7 +288,7 @@ export function createGatewayServer(
           search: true,
           trends: ['intraday', 'five-day'],
           klines: ['day'],
-          newsFeed: { provider: 'eastmoney', sections: ['headlines', 'wire'], article: true },
+          newsFeed: { provider: 'eastmoney', sections: ['headlines', 'wire'], security: true, article: true },
           news: {
             enabled: newsProvider?.enabled === true,
             ...(newsProvider?.enabled === true
@@ -323,6 +323,18 @@ export function createGatewayServer(
           throw new RequestValidationError('资讯频道或翻页参数无效')
         }
         json(response, 200, await withinTimeout(newsFeed.feed(section, more ?? ''), config.newsTimeoutMs + 1_000))
+        return
+      }
+
+      if (path === '/v1/news/security' && method === 'GET') {
+        const params = url.searchParams
+        const more = params.get('more')
+        if (params.getAll('code').length !== 1 || params.size !== (more === null ? 1 : 2)
+          || (more !== null && !/^[1-9]\d{0,2}$/.test(more))) {
+          throw new RequestValidationError('证券代码或翻页参数无效')
+        }
+        const code = normalizeAshareCode(params.get('code'))
+        json(response, 200, await withinTimeout(newsFeed.security(code, more ?? ''), config.newsTimeoutMs + 1_000))
         return
       }
 

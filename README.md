@@ -12,7 +12,7 @@
 | 行情 | `/v1/search`、`/v1/quotes`、`/v1/trends`、`/v1/klines` | 证券搜索、报价、分时、5 日、日 K 与成交量。分时按分钟返回量额，客户端计算累计量和历史同期倍数。 |
 | 自选 | `/watchlist`、`/v1/watchlist` | 浏览器和客户端共用分组。每个账号最多 50 组、300 只不同证券，分组名最长 20 个字符。保留最近 10 份自选快照。 |
 | 盯盘 | `/v1/watchlist/monitor`（GET、POST） | 仅跟踪已加星的沪深自选股，按账号保存星标、规则、事件和已读位置。 |
-| 资讯 | `GET /v1/news/feed`、`/v1/news/article`、`/v1/news/image` | 东方财富要闻、去重快讯、按需加载的正文和配图。使用网关鉴权，无需妙想密钥。 |
+| 资讯 | `GET /v1/news/feed`、`/v1/news/security`、`/v1/news/article`、`/v1/news/image` | 东方财富要闻、去重快讯、按证券代码获取的关联报道，以及按需加载的正文和配图。使用网关鉴权，无需妙想密钥。 |
 | 旧版资讯检索 | `POST /v1/news/search` | 供旧客户端使用。网关配置 `MX_APIKEY` 后启用，与新版资讯独立。 |
 | 视频 | `/v1/feeds`、`/v1/feeds/weekly/issues`、`/v1/media/*` | 推荐、每周必看、排行、关注、封面和播放。视频流支持 Range 请求，服务器解析媒体地址，不接受任意 URL。 |
 | 视频信息 | `GET /v1/bili/info?bvid=…` | 使用 Bearer 认证，按需返回 `bvid`、完整标题 `title`、简介 `description`，以及可用的 `author` 和 `publishedAt`（ISO 8601）。 |

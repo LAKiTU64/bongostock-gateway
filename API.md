@@ -27,6 +27,7 @@ Content-Type: application/json
   "newsFeed": {
     "provider": "eastmoney",
     "sections": ["headlines", "wire"],
+    "security": true,
     "article": true
   },
   "news": {
@@ -74,11 +75,20 @@ Content-Type: application/json
 - `headlines` 的条目可带 `topics`，例如 `["companies","international"]`。值来自同一次请求中的东财栏目编号：`market` 大盘分析、`sectors` 板块聚焦、`companies` 公司资讯、`domestic` 国内经济、`international` 国际经济、`industry` 产经资讯。标签可重叠，不命中这些栏目时省略该字段。不要按单值枚举处理，也不要从「全部」中移除无标签的报道。
 - `status` 为 `ok`、`partial`（部分栏目失败）或 `stale`（更新失败，保留旧数据）。没有可用数据返回 503。缓存时间、条数上限和限流策略见[资讯集成](docs/NEWS_SEARCH_INTEGRATION.md)。
 - `more` 非空时可将其原样作为同一栏目的查询参数 `more` 获取更早的内容。响应是**完整列表**，应替换而非追加。翻页边界按网关进程共享，传入已失效的游标会返回当前列表。不要构造上游页码或时间戳。
-- 搜索和自选筛选在客户端完成，接口不接收关键词或自选列表。自选按快讯关联的 `SH` / `SZ` 代码匹配，不是完整的个股历史或公告查询。
+- 搜索在客户端完成。接口不接收关键词或自选列表。
+
+### `GET /v1/news/security`
+
+提供东方财富证券详情页的关联报道，按发布时间倒序排列，不是从市场快讯筛选的结果。`newsFeed.security: true` 表示网关提供此接口。
+
+- `code` 必填，单个 `SH` 或 `SZ` 加六位数字的证券代码，如 `/v1/news/security?code=SZ002428`。不接受代码列表、搜索词或其他筛选参数。
+- 响应与 `/v1/news/feed` 相同。`codes` 仅包含所查询的代码，表示上游关联，不表示标题或正文一定出现该证券；`summary` 可为空。只保留新闻稿，不包含财富号帖子，不保证覆盖全部公告。
+- 上游每页 20 条。传入上次返回的非空 `more` 获取更早内容，如 `/v1/news/security?code=SZ002428&more=2`。按证券独立缓存，返回累计去重结果，最多 200 条。不要把其他证券的游标传入本接口。
+- 无报道时可正常返回 `items: []` 和 `more: ""`。上游失败且无可用缓存时返回 503。使用与市场列表相同的鉴权和正文接口。
 
 ### `GET /v1/news/article`
 
-`id` 必须来自网关当前的栏目列表，例如 `/v1/news/article?id=202601050000000001`。返回结构化内容，不包含原始 HTML。`source` 为空时沿用列表来源。
+`id` 必须来自网关当前的市场或个股资讯列表，例如 `/v1/news/article?id=202601050000000001`。返回结构化内容，不包含原始 HTML。`source` 为空时沿用列表来源。
 
 ```json
 {

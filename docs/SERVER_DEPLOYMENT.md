@@ -114,14 +114,14 @@ unset TOKEN_VALUE
 
 `/healthz` 只证明进程响应。`/v1/capabilities` 应返回 `watchlist: true` 和 `monitor: true`。可用相同鉴权头访问 `GET /v1/watchlist/monitor?brief=1` 检查盯盘摘要，用 `GET /v1/bili/status` 检查账号接口，未登录时返回 `logged: false` 属于正常情况。
 
-新版资讯检查 `newsFeed.sections`，然后分别验证两个列表的 `status`、`checkedAt` 和 `items`。此操作会在缓存未命中时请求东方财富。先更新网关，再切换客户端；不需要迁移账号数据。
+新版资讯检查 `newsFeed.sections` 和 `newsFeed.security`，然后分别验证要闻、快讯和单只证券的 `status`、`checkedAt` 和 `items`。此操作会在缓存未命中时请求东方财富。先更新网关，再切换客户端；不需要迁移账号数据。
 
 ```bash
 TOKEN_VALUE="$(sudo sed -n 's/^BONGOSTOCK_TOKEN=//p' /etc/bongostock-gateway.env)"
-for section in headlines wire; do
+for route in 'feed?section=headlines' 'feed?section=wire' 'security?code=SZ002428'; do
   curl --fail --silent --show-error -H "Authorization: Bearer ${TOKEN_VALUE}" \
-    "http://127.0.0.1:8787/v1/news/feed?section=${section}" |
-    node -e 'const r = JSON.parse(require("node:fs").readFileSync(0, "utf8")); console.log(process.argv[1], r.status, r.checkedAt, r.items.length)' "$section"
+    "http://127.0.0.1:8787/v1/news/${route}" |
+    node -e 'const r = JSON.parse(require("node:fs").readFileSync(0, "utf8")); console.log(process.argv[1], r.status, r.checkedAt, r.items.length)' "$route"
 done
 unset TOKEN_VALUE
 ```

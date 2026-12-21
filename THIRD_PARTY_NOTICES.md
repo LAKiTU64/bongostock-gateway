@@ -22,7 +22,7 @@
 
 ## 东方财富资讯
 
-网关按需访问东方财富的[证券聚焦](https://finance.eastmoney.com/a/czqyw.html)、[股市直播](https://kuaixun.eastmoney.com/zhibo.html)、[全球快讯](https://kuaixun.eastmoney.com/7_24.html)及相应原文和配图。网页数据接口不保证持续可用。文章和图片的权利归各自权利人所有，不适用本仓库的代码许可证。部署和使用时须遵守上游的访问与内容使用规则。
+网关按需访问东方财富的[证券聚焦](https://finance.eastmoney.com/a/czqyw.html)、[股市直播](https://kuaixun.eastmoney.com/zhibo.html)、[全球快讯](https://kuaixun.eastmoney.com/7_24.html)、[证券详情页](https://quote.eastmoney.com/)关联资讯及相应原文和配图。网页数据接口不保证持续可用。文章和图片的权利归各自权利人所有，不适用本仓库的代码许可证。部署和使用时须遵守上游的访问与内容使用规则。
 
 ## 东方财富妙想资讯（旧客户端）
 

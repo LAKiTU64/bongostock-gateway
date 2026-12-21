@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import test from 'node:test'
 
+import sharp from 'sharp'
+
 import { loadConfig } from '../src/config.js'
 import { parseArticle } from '../src/providers/eastmoneyArticle.js'
 import { decodePage, EastmoneyNews } from '../src/providers/eastmoneyNews.js'
@@ -287,7 +289,7 @@ test('article and image caches reject unknown IDs, coalesce fetches and restrict
     if (url.href === picture) {
       if (now === start) return new Response(Uint8Array.of(0xff, 0xd8, 0xff, 0xd9))
       if (now === start + 1_000_000) return new Response('<svg onload="bad()"/>')
-      return new Response(new Uint8Array(1_400_001))
+      return new Response(Uint8Array.of(0xff, 0xd8, 0xff), { headers: { 'Content-Length': String(16 * 1024 * 1024 + 1) } })
     }
     return Response.json(focus([item(1), item(2)]))
   }), () => now)
@@ -302,7 +304,7 @@ test('article and image caches reject unknown IDs, coalesce fetches and restrict
   assert.deepEqual(a, b)
   await assert.rejects(news.image(id, 0), status(404))
   const img = await news.image(id, 4)
-  assert.equal(img.mime, 'image/jpeg')
+  assert.deepEqual(img, { mime: 'image/jpeg', base64: '/9j/2Q==' })
   assert.deepEqual(await news.image(id, 4), img)
   assert.equal(paths.length, 3)
   now += 1_000_000
@@ -310,6 +312,61 @@ test('article and image caches reject unknown IDs, coalesce fetches and restrict
   await assert.rejects(news.image(id, 4), status(503))
   now += 65_000
   await assert.rejects(news.image(id, 4), status(503))
+})
+
+async function requestPicture(png: Uint8Array) {
+  let downloads = 0
+  const news = new EastmoneyNews(3000, mockFetch(url => {
+    if (url.hostname === 'finance.eastmoney.com') return new Response(html)
+    if (url.href === picture) {
+      downloads++
+      return new Response(new Uint8Array(png), { headers: { 'Content-Length': String(png.length) } })
+    }
+    return Response.json(focus([item(1)]))
+  }))
+  const id = item(1).code
+  await news.feed('headlines')
+  await news.article(id)
+  const [image, concurrent] = await Promise.all([news.image(id, 4), news.image(id, 4)])
+  assert.ok(Buffer.byteLength(JSON.stringify(image)) <= 2 * 1024 * 1024)
+  assert.equal(concurrent, image)
+  assert.equal(await news.image(id, 4), image)
+  assert.equal(downloads, 1)
+  return image
+}
+
+test('article images that still fit the JSON budget keep their original bytes', async () => {
+  const png = await sharp({ create: { width: 580, height: 620, channels: 4, background: '#ff800080' } })
+    .png({ compressionLevel: 0 }).toBuffer()
+  assert.ok(png.length > 1_400_000)
+  const image = await requestPicture(png)
+  assert.equal(image.mime, 'image/png')
+  assert.ok(Buffer.from(image.base64, 'base64').equals(png))
+})
+
+test('large article graphics keep their resolution and transparency when WebP alone is enough', async () => {
+  const png = await sharp({ create: { width: 800, height: 1200, channels: 4, background: '#ff800080' } })
+    .png({ compressionLevel: 0 }).toBuffer()
+  assert.ok(png.length > 3_500_000)
+  const image = await requestPicture(png)
+  assert.equal(image.mime, 'image/webp')
+  const { width, height, hasAlpha } = await sharp(Buffer.from(image.base64, 'base64')).metadata()
+  assert.deepEqual([width, height, hasAlpha], [800, 1200, true])
+})
+
+test('dense graphics scale proportionally if full-resolution WebP is still too large', async () => {
+  // Fixed noise makes this case reproducible without checking in a large fixture.
+  const pixels = Buffer.alloc(800 * 1200 * 4)
+  let seed = 811
+  for (let i = 0; i < pixels.length; i++) {
+    seed = Math.imul(seed, 1664525) + 1013904223
+    pixels[i] = seed >>> 24
+  }
+  const png = await sharp(pixels, { raw: { width: 800, height: 1200, channels: 4 } }).png({ compressionLevel: 0 }).toBuffer()
+  const image = await requestPicture(png)
+  assert.equal(image.mime, 'image/webp')
+  const { width, height } = await sharp(Buffer.from(image.base64, 'base64')).metadata()
+  assert.ok(width > 0 && width < 800 && Math.abs(height - width * 1.5) <= 1)
 })
 
 test('one quick switch waits for the next article slot; duplicate reads coalesce and bursts stay bounded', async () => {

@@ -27,7 +27,7 @@ bongostock-gateway ───── 行情 / 星标盯盘 / 东方财富资讯 / 
 
 ## 2. 前置条件
 
-以下命令默认通过具有 `sudo` 权限的管理账号执行。推荐 Ubuntu 24.04、Git、Nginx、Python venv、OpenSSL、Node.js 22 LTS 和 pnpm；项目最低支持 Node.js 20。
+以下命令默认通过具有 `sudo` 权限的管理账号执行。推荐 Ubuntu 24.04、Git、Nginx、Python venv、OpenSSL、Node.js 22 LTS 和 pnpm；项目最低支持 Node.js 20.9。
 
 ```bash
 sudo apt update
@@ -35,7 +35,7 @@ sudo apt install -y git nginx ca-certificates curl openssl python3 python3-venv
 node --version
 ```
 
-如果 Node.js 低于 20，先通过可信的软件源安装 Node.js 22 LTS，再继续。启用 pnpm：
+如果 Node.js 低于 20.9，先通过可信的软件源安装 Node.js 22 LTS，再继续。启用 pnpm：
 
 ```bash
 sudo corepack enable
@@ -67,7 +67,7 @@ sudo chown -R root:root /opt/bongostock-gateway
 sudo chmod -R a+rX /opt/bongostock-gateway
 ```
 
-代码由 root 所有，运行用户只读。这样服务不能自行覆盖可执行代码。
+代码由 root 所有，运行用户只读。这样服务不能自行覆盖可执行代码。资讯大图转码使用 sharp，请在目标系统安装依赖，不要跨平台复制 `node_modules` 或禁用平台可选依赖。网关测试包含真实编码与解码检查。
 
 ## 5. 创建 Token 和环境文件
 

@@ -37,6 +37,34 @@ export interface NewsImage {
   base64: string
 }
 
+// The desktop transport bounds the JSON response, not the original file.
+// Every three input bytes take four Base64 characters, including final padding.
+const imageEnvelopeBytes = Buffer.byteLength(JSON.stringify({ mime: 'image/webp', base64: '' }))
+const inlineImageBytes = Math.floor((2 * 1024 * 1024 - imageEnvelopeBytes) / 4) * 3
+const sourceImageBytes = 16 * 1024 * 1024
+
+async function fitNewsImage(bytes: Buffer): Promise<NewsImage> {
+  // Only load the native encoder for oversized images. Never decode an
+  // unbounded bitmap or retain the full original in the 15-minute cache.
+  const { default: sharp } = await import('sharp')
+  const source = sharp(bytes, { limitInputPixels: 32_000_000 })
+  const { width, height } = await source.metadata()
+  const longest = Math.max(width, height)
+  // Keep charts at their original resolution when possible. Bound encoder
+  // memory by area (8 MP), and respect WebP's maximum side of 16383 pixels.
+  let edge = Math.min(16_383, longest, Math.floor(longest * Math.sqrt(8_000_000 / (width * height))))
+  while (edge > 0) {
+    const encoded = await source.clone().autoOrient()
+      .resize(edge, edge, { fit: 'inside', withoutEnlargement: true })
+      .webp({ quality: 92, effort: 2, smartSubsample: true }).toBuffer()
+    if (encoded.length <= inlineImageBytes) return { mime: 'image/webp', base64: encoded.toString('base64') }
+    // Dense images can still exceed the budget. Estimate the next area
+    // from the measured size and always resample from the original.
+    edge = Math.floor(edge * 0.9 * Math.sqrt(inlineImageBytes / encoded.length))
+  }
+  throw unavailable()
+}
+
 const minute = 60_000
 const maxStaleAge = 24 * 60 * minute
 const channels: Record<NewsSection, Channel[]> = { headlines: ['focus'], wire: ['live', 'global'] }
@@ -374,13 +402,13 @@ export class EastmoneyNews implements NewsFeedProvider {
 
   private async readImage(url: string): Promise<NewsImage> {
     const response = await this.request(url, 'image/png,image/jpeg,image/webp')
-    // Base64 expands the response by one third; leave room for the JSON wrapper.
-    const bytes = await readLimited(response, 1_400_000)
+    const bytes = await readLimited(response, sourceImageBytes)
     const start = bytes.subarray(0, 12).toString('hex')
     const mime = start.startsWith('ffd8ff') ? 'image/jpeg'
       : start.startsWith('89504e470d0a1a0a') ? 'image/png'
         : /^52494646.{8}57454250$/.test(start) ? 'image/webp' : undefined
     if (!mime) throw unavailable()
+    if (bytes.length > inlineImageBytes) return fitNewsImage(bytes)
     return { mime, base64: bytes.toString('base64') }
   }
 }

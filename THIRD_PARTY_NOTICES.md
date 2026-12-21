@@ -36,6 +36,10 @@
 
 Web 自选管理页的 BongoStock 字标使用 Allo 字形转换的 SVG 路径。
 
+## sharp 0.35.6
+
+网关使用 [sharp](https://github.com/lovell/sharp) 将过大的资讯配图转为 WebP。sharp 使用 [Apache-2.0](https://github.com/lovell/sharp/blob/v0.35.6/LICENSE) 许可证。平台二进制依赖由 [sharp-libvips](https://github.com/lovell/sharp-libvips) 提供，libvips 及其组件适用各自随包提供的许可证。
+
 ## parse5 7.3.0
 
 解析资讯正文的 HTML。MIT。

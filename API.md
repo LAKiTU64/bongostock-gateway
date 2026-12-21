@@ -95,7 +95,9 @@ Content-Type: application/json
 
 ### `GET /v1/news/image`
 
-`id` 指定已缓存正文，`index` 是图片在整个 `blocks` 数组中的下标，从 0 开始。例如上例传 `index=2`。网关只读取正文中允许的图片地址，不接受 URL 参数。返回 JSON：`mime` 为 `image/jpeg`、`image/png` 或 `image/webp`，`base64` 是不含前缀的 Base64 内容。原始图片上限 1,400,000 字节。
+`id` 指定已缓存正文，`index` 是图片在整个 `blocks` 数组中的下标，从 0 开始。例如上例传 `index=2`。网关只读取正文中允许的图片地址，不接受 URL 参数。返回 JSON：`mime` 为 `image/jpeg`、`image/png` 或 `image/webp`，`base64` 是不含前缀的 Base64 内容。
+
+2 MiB 限制针对客户端接收的整个 JSON 响应，而非原图。能直接放下的图片保留原始字节，否则网关生成适合阅读和放大的 WebP，必要时等比缩小。客户端应按响应中的 `mime` 解码，不应根据原文链接推断格式。上游下载与转码的资源限制见[资讯集成](docs/NEWS_SEARCH_INTEGRATION.md)。
 
 ### `POST /v1/news/search`
 

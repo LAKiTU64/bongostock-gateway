@@ -1,6 +1,6 @@
 # BongoStock Gateway
 
-[BongoStock](https://github.com/LAKiTU64/bongostock) 的配套网关，为桌面客户端和 Web 自选管理页提供行情、自选同步、星标盯盘、资讯和 B 站视频服务。盯盘由网关采样并记录，桌宠退出后也能继续工作。网关不执行交易。
+[BongoStock](https://github.com/LAKiTU64/bongostock) 的配套网关，为桌面客户端和 Web 自选管理页提供行情、自选同步、星标盯盘、资讯、个股分析和 B 站视频服务。盯盘由网关采样并记录，桌宠退出后也能继续工作。网关不执行交易。
 
 [运行和部署](docs/SERVER_DEPLOYMENT.md) · [HTTP API](API.md) · [资讯配置](docs/NEWS_SEARCH_INTEGRATION.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
 
@@ -13,6 +13,7 @@
 | 自选 | `/watchlist`、`/v1/watchlist` | 浏览器和客户端共用分组。每个账号最多 50 组、300 只不同证券，分组名最长 20 个字符。保留最近 10 份自选快照。 |
 | 盯盘 | `/v1/watchlist/monitor`（GET、POST） | 仅跟踪已加星的沪深自选股，按账号保存星标、规则、事件和已读位置。 |
 | 资讯 | `GET /v1/news/feed`、`/v1/news/security`、`/v1/news/article`、`/v1/news/image` | 东方财富要闻、去重快讯、按证券代码获取的关联报道，以及按需加载的正文和配图。使用网关鉴权，无需妙想密钥。 |
+| 个股分析 | `POST /v1/analysis` | 用户主动查看沪深 A 股近期走势或基本面。数据与解读分开请求，无 DeepSeek 密钥时仍提供数据、财务报表对照与来源。 |
 | 旧版资讯检索 | `POST /v1/news/search` | 供旧客户端使用。网关配置 `MX_APIKEY` 后启用，与新版资讯独立。 |
 | 视频 | `/v1/feeds`、`/v1/feeds/weekly/issues`、`/v1/media/*` | 推荐、每周必看、排行、关注、封面和播放。视频流支持 Range 请求，服务器解析媒体地址，不接受任意 URL。 |
 | 视频信息 | `GET /v1/bili/info?bvid=…` | 使用 Bearer 认证，按需返回 `bvid`、完整标题 `title`、简介 `description`，以及可用的 `author` 和 `publishedAt`（ISO 8601）。 |
@@ -21,6 +22,10 @@
 `/v1/stock`、`/v1/stocks`、`/v1/inspect` 提供单只、批量与诊断接口。行情源参数、K 线周期和复权方式见 [API 说明](API.md#stock-api-风格扩展)。
 
 ## 本地运行
+
+**可选的 AI 解读**：按[部署指南](docs/SERVER_DEPLOYMENT.md#配置个股分析可选)运行[配置脚本](deploy/configure-deepseek.py)。每个网关配置一把专用密钥，不更改用户登录方式。「分析」优先读缓存；「重新分析」可以明确替换已读过的报告。只有这两个按钮可以启动新一轮 DeepSeek 思考和生成。打开或刷新分析页、浏览资讯、查看依据、星标、盯盘及读取任务状态均不触发生成。
+
+网关提供数据和可核对的材料，不预写结论。走势覆盖最多 60 个交易日，点击分析时另取当日分时数据，按可用情况加入同业、换手和事件背景；基本面区分累计与单季，可补充分业务数据、公司对报表变动的解释和估值参照。模型直接写 Markdown 解读，网关另行提供「查看依据」中的表格、公告节选和原文链接。两类解读都区分取材和生成时间，并按实际公开时间补充公告。定增等事项优先取主文件，保留审批状态、发行条件和资金用途。重新生成时仍可读上份报告；更新失败或截断不覆盖完整报告，不自动重试。
 
 需要 Node.js 20.9 或更高版本、pnpm。数据保存在文件中，不需要单独安装数据库。请保留平台可选依赖，以便 sharp 处理资讯大图。在仓库根目录执行：
 

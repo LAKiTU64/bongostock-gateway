@@ -86,7 +86,7 @@ function tencentPoint(date: string, raw: string): TrendPoint[] {
 
 // 09:30 is the opening print. 13:00 repeats the lunch boundary; the next
 // trade belongs to 13:01. Exclude after-hours prints from the day session.
-function sessionMinute(time: string) {
+export function sessionMinute(time: string) {
   if (!/^\d{2}:[0-5]\d$/.test(time)) return -1
   const minutes = Number(time.slice(0, 2)) * 60 + Number(time.slice(3))
   if (minutes >= 570 && minutes <= 690) return minutes - 570

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { URL } from 'node:url'
 
+import { createAnalysisService } from './analysis/service.js'
 import { OWNER_ID, type GatewayConfig } from './config.js'
 import type { FeedProvider, MarketProvider, MediaProvider, MediaUpstream, NewsProvider } from './types.js'
 import { EastmoneyNews, type NewsFeedProvider } from './providers/eastmoneyNews.js'
@@ -165,6 +166,7 @@ export function createGatewayServer(
   newsProvider?: NewsProvider,
   createAccountServices: (id: string) => AccountServices = () => ({}),
   newsFeed: NewsFeedProvider = new EastmoneyNews(config.newsTimeoutMs),
+  analysis = createAnalysisService(config.deepseekApiKey ?? '', provider, newsFeed),
 ): Server {
   const rateWindows = new Map<string, RateWindow>()
   const byToken = new Map<string, GatewayAccount>()
@@ -288,6 +290,7 @@ export function createGatewayServer(
           search: true,
           trends: ['intraday', 'five-day'],
           klines: ['day'],
+          analysis: { kinds: ['trend', 'finance'], ai: analysis.enabled, manual: true },
           newsFeed: { provider: 'eastmoney', sections: ['headlines', 'wire'], security: true, article: true },
           news: {
             enabled: newsProvider?.enabled === true,
@@ -617,6 +620,14 @@ export function createGatewayServer(
       }
 
       const body = parseObject(await readJson(request, config.maxBodyBytes))
+
+      if (path === '/v1/analysis') {
+        if (url.search || !/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')) {
+          throw new RequestValidationError('个股分析只接受无查询参数的 application/json 正文')
+        }
+        json(response, 200, await analysis.request(body))
+        return
+      }
 
       if (path === '/v1/watchlist/restore') {
         if (!watchlist) {

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
+import { classifyActivity } from './monitorActivity.js'
 import { defaults, exchangeTime, minute, newTrack, observe, thresholds } from './monitorEngine.js'
 import type { Alert, Sample, Settings, Track } from './monitorEngine.js'
 import { WatchlistError, type WatchlistStore } from './watchlist.js'
@@ -71,7 +72,13 @@ export class Monitor {
   async snapshot(brief = false, since = -1) {
     return this.serialize(async () => {
       const { settings, seq, read, events, tracks } = this.state
-      const head = { seq, read, quiet: settings.quiet, count: Object.keys(tracks).length, latest: events[0]?.at ?? 0 }
+      // A single poll can contain a price hit followed by silent updates.
+      // Keep the animation cursor independent from the unabridged log.
+      const signal = events.find(e => !e.silent)
+      const head = {
+        seq, read, quiet: settings.quiet, count: Object.keys(tracks).length, latest: events[0]?.at ?? 0,
+        signal: signal ? { id: signal.id, at: signal.at } : null,
+      }
       if (brief) return head
       const stars = Object.entries(tracks).map(([code, t]) => ({
         code, name: t.last?.name || code, price: t.last?.price ?? 0,
@@ -98,6 +105,9 @@ export class Monitor {
         } else if ((key === 'rapid' || key === 'daily' || key === 'quiet' || key === 'reversal') && typeof value === 'boolean') {
           next.settings[key] = value
         } else throw new WatchlistError('无效的盯盘设置')
+        if ((key === 'rapid' || key === 'reversal' || key === 'sensitivity') && this.state.settings[key] !== value) {
+          for (const track of Object.values(next.tracks)) delete track.activity
+        }
       } else {
         if (typeof code !== 'string' || !/^(SH|SZ)\d{6}$/.test(code)) throw new WatchlistError('证券代码无效')
         const track = next.tracks[code]
@@ -136,8 +146,9 @@ export class Monitor {
         const track = next.tracks[sample.code]
         if (!track) continue
         const previous = track.last
-        const result = observe(track, sample, next.settings)
+        const movement = observe(track, sample, next.settings)
         if (previous === track.last) continue
+        const result = classifyActivity(track, sample, next.settings, movement)
         changed = true
         const day = exchangeTime(sample.at).date
         if (!next.days.includes(day)) next.days = [...next.days, day].sort().slice(-5)

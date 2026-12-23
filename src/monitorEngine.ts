@@ -1,3 +1,5 @@
+import type { Activity, EventInfo } from './monitorActivity.js'
+
 // All times are exchange timestamps, not wall-clock polling times.
 export const minute = 60_000
 export function exchangeTime(at: number) {
@@ -38,7 +40,7 @@ export interface Movement {
   daily?: number
   targets?: number[]
 }
-export interface Alert extends Movement {
+export interface Alert extends Movement, EventInfo {
   id: number
   code: string
   name: string
@@ -59,6 +61,7 @@ export interface Track {
   low: number
   rapidDirection: number
   legStart?: number
+  activity?: Activity
 }
 export function newTrack(since: number): Track {
   return { since, targets: [], window: [], rise: 0, fall: 0, swing: 0, high: 0, low: 0, rapidDirection: 0 }
@@ -78,10 +81,14 @@ export function observe(track: Track, sample: Sample, settings: Settings): Movem
     track.high = track.low = price
     track.swing = track.rise = track.fall = 0
   }
-  if (newDay || prior?.session !== now.session || !last || at - last.at > 90_000) {
+  // Historical prices establish the day's extremes and levels, but cannot
+  // consume the first rapid move or trigger one from before the star existed.
+  if (newDay || prior?.session !== now.session || !last || at - last.at > 90_000
+    || (last.at < track.since && at >= track.since)) {
     track.window = []
     track.legStart = at
     track.rapidDirection = 0
+    delete track.activity
   }
   const [fast, slow, reversal] = thresholds[settings.sensitivity]
   track.window = track.window.filter(p => at - p.at <= 6 * minute)

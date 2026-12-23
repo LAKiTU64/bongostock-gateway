@@ -247,7 +247,7 @@ test('monitor follows the authenticated account, never the code or a stale web t
     assert.equal((await post(base, path, headers, { action: 'settings', key: 'quiet', value: true })).status, 200)
     assert.deepEqual((await (await get(base, '/v1/watchlist', headers)).json()).stars, [code])
     const brief = await (await get(base, path + '?brief=1', headers)).json()
-    assert.deepEqual(brief, { count: 1, seq: 0, read: 0, quiet: true, latest: 0 })
+    assert.deepEqual(brief, { count: 1, seq: 0, read: 0, quiet: true, latest: 0, signal: null })
     const other = await (await get(base, path, bearer(owner))).json()
     assert.deepEqual(other.stars, [])
     assert.equal(other.quiet, false)

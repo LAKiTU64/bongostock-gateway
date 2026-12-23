@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 
 import { Monitor } from '../src/monitor.js'
+import { classifyActivity } from '../src/monitorActivity.js'
 import { defaults, minute, newTrack, observe, type Sample } from '../src/monitorEngine.js'
 import { parseTicks, sampleMarket } from '../src/monitorFeed.js'
 import { WatchlistStore } from '../src/watchlist.js'
@@ -28,6 +29,44 @@ test('one jump generates one alert, a settled second leg can fire again', () => 
   assert.deepEqual(replay([20, 20, 20, 20, 20, 21, 20.7, 20.7, 20.7, 20.7]).map(e => e.direction), [1, -1])
   assert.equal(replay([20, 20.07, 20.14, 20.21, 20.28, 20.35])[0]?.rapid?.minutes, 5)
   assert.deepEqual(replay(prices, { ...defaults, rapid: false }), [])
+})
+
+test('starting mid-rally needs a fresh rapid baseline, not a historical latch or a catch-up alert', () => {
+  const run = (prices: number[]) => {
+    const track = newTrack(start + 4 * minute - 1500)
+    return prices.flatMap((price, i) => {
+      const event = observe(track, { ...sample(i, price), prev: 27 }, { ...defaults, daily: true })
+      return event ? [{ i, ...event }] : []
+    })
+  }
+  assert.deepEqual(run([25.43, 25.77, 26, 25.85, 26.07, 26.35, 26.63, 27.21, 28.01]), [
+    { i: 5, direction: 1, rapid: { minutes: 1, percent: 1.074 } },
+    { i: 8, direction: 1, daily: 3 },
+  ])
+  assert.deepEqual(run([27, 27, 27, 25.65, 25.65, 25.65, 25.65]), [])
+})
+
+test('same direction uses a fixed minute from the first hit, a range needs two turns inside five minutes', () => {
+  const track = newTrack(start)
+  const hit = (seconds: number, direction: 1 | -1) => {
+    const tick = { ...sample(0, 20), at: start + seconds * 1000 }
+    return classifyActivity(track, tick, defaults, { direction, rapid: { minutes: 1, percent: direction } })!
+  }
+  const first = hit(0, 1)
+  assert.equal(first.silent, undefined)
+  assert.deepEqual(hit(60, 1).episode, first.episode)
+  assert.equal(hit(61, 1).silent, undefined)
+  assert.equal(hit(90, 1).silent, true)
+  assert.equal(hit(180, -1).episode?.kind, 'move')
+  assert.equal(hit(391, 1).episode?.kind, 'move')
+  const turn = hit(410, -1)
+  assert.deepEqual(turn.episode, { kind: 'range', start: start + 180_000 })
+  assert.equal(turn.silent, undefined)
+  assert.equal(hit(420, 1).silent, true)
+  assert.equal(hit(719, -1).silent, true)
+  const next = hit(1019, 1)
+  assert.equal(next.silent, undefined)
+  assert.deepEqual(next.episode, { kind: 'move', start: start + 1019_000 })
 })
 
 test('reversals merge with the move; daily levels only fire once per side per day', () => {
@@ -93,6 +132,128 @@ async function full(book: Monitor) {
   assert.ok('stars' in state && state.events)
   return { ...state, events: state.events }
 }
+
+const tick = (index: number, price: number) => ({ ...sample(0, price), at: start + index * 10_000 })
+
+test('confirmed range survives restart, keeps raw records and signals only the confirmation or an independent hit', async t => {
+  const { book, reopen } = await account(t)
+  await book.change({ action: 'settings', key: 'daily', value: true })
+  await book.consume([20, 20.5, 20, 20.5, 20].map((p, i) => tick(i, p)))
+  const before = await full(book)
+  assert.equal(before.seq, 4)
+  assert.deepEqual(before.signal, { id: 3, at: tick(3, 0).at })
+  assert.deepEqual(before.events.map(e => e.episode?.kind), ['range', 'range', 'move', 'move'])
+  assert.equal(before.events[0]?.silent, true)
+  assert.equal(before.events[0]?.episode?.start, tick(1, 0).at)
+  const resumed = reopen()
+  await resumed.change({ action: 'read', through: 4 })
+  await resumed.consume([tick(5, 20.5), tick(5, 20.5), tick(4, 20)])
+  const quiet = await resumed.snapshot(true)
+  assert.equal(quiet.seq, 5)
+  assert.equal(quiet.read, 4)
+  assert.equal(quiet.latest, tick(5, 0).at)
+  assert.deepEqual(quiet.signal, before.signal)
+  await resumed.change({ action: 'target', code, direction: 1, price: 20.59 }, tick(5, 0).at)
+  await resumed.consume([tick(6, 20.6), tick(7, 20)])
+  const after = await full(resumed)
+  assert.equal(after.events.length, 7)
+  assert.equal(after.events[0]?.silent, true)
+  assert.equal(after.events[0]?.episode?.start, tick(1, 0).at)
+  assert.equal(after.events[1]?.episode, undefined)
+  assert.equal(after.events[1]?.silent, undefined)
+  assert.deepEqual(after.events[1]?.targets, [20.59])
+  assert.equal(after.events[1]?.daily, 3)
+  assert.deepEqual(after.stars[0]?.targets, [])
+  assert.deepEqual(after.signal, { id: 6, at: tick(6, 0).at })
+  assert.deepEqual((await resumed.snapshot(true)).signal, after.signal)
+})
+
+test('daily levels and targets each keep their own signal during a range, even with later silent ticks', async t => {
+  for (const daily of [true, false]) {
+    const { book } = await account(t)
+    await book.change({ action: 'settings', key: 'daily', value: daily })
+    await book.consume([20, 20.5, 20, 20.5].map((p, i) => tick(i, p)))
+    if (!daily) await book.change({ action: 'target', code, direction: 1, price: 20.6 }, tick(3, 0).at)
+    await book.consume([tick(4, 20.6), tick(5, 20), tick(6, 20.6)])
+    const state = await full(book)
+    const independent = state.events.find(e => e.id === 4)!
+    assert.equal(independent.episode, undefined)
+    assert.equal(independent.silent, undefined)
+    assert.equal(independent.daily, daily ? 3 : undefined)
+    assert.deepEqual(independent.targets, daily ? undefined : [20.6])
+    assert.equal(state.events[0]?.silent, true)
+    assert.equal(state.events[0]?.episode?.start, tick(1, 0).at)
+    assert.deepEqual(state.signal, { id: 4, at: tick(4, 0).at })
+  }
+})
+
+test('a silent update cannot suppress a different security or its next rapid move', async t => {
+  const { book, list } = await account(t)
+  const other = 'SZ000001'
+  await list.replaceGroups([{ name: 'group', id: 'one', codes: [code, other] }])
+  await book.change({ action: 'star', code: other, value: true }, start)
+  await book.consume([20, 20.5, 20, 20.5].map((p, i) => tick(i, p)))
+  await book.consume([{ ...tick(3, 20), code: other }, { ...tick(4, 20.4), code: other }, tick(5, 20)])
+  const state = await full(book)
+  assert.equal(state.events[0]?.silent, true)
+  assert.equal(state.events[1]?.code, other)
+  assert.deepEqual(state.events[1]?.episode, { kind: 'move', start: tick(4, 0).at })
+  assert.deepEqual(state.signal, { id: 4, at: tick(4, 0).at })
+})
+
+test('range exits honor sensitivity and never create rapid signals when only reversals are enabled', () => {
+  for (const sensitivity of ['low', 'normal', 'high'] as const) {
+    for (const rapid of [true, false]) {
+      const settings = { ...defaults, rapid, sensitivity }
+      const track = newTrack(start)
+      track.activity = { kind: 'range', start, last: start, low: 19, high: 20 }
+      const exit = classifyActivity(track, tick(1, 20.16), settings)
+      assert.equal(!!exit?.breakout, rapid && sensitivity !== 'low')
+      assert.equal(!!track.activity && track.activity.kind === 'range', sensitivity === 'low')
+    }
+  }
+})
+
+test('band uses observed prices, including ticks with no record, then stays fixed until an exit on either side', async t => {
+  for (const high of [true, false]) {
+    const { book } = await account(t)
+    await book.consume([20, 20.5, 20.55, 20, 20.5].map((p, i) => tick(i, p)))
+    const state = await full(book)
+    assert.equal(state.events[0]?.episode?.kind, 'range')
+    await book.consume([tick(5, high ? 20.7 : 19.86)])
+    const near = await full(book)
+    assert.ok(near.events.every(e => !e.breakout))
+    assert.equal(near.signal?.id, state.seq)
+    await book.consume([tick(6, high ? 20.72 : 19.84)])
+    const after = await full(book)
+    const exit = after.events[0]!
+    assert.equal(after.signal?.id, exit.id)
+    assert.equal(exit.breakout?.from, high ? 20.55 : 20)
+    assert.equal(exit.direction, high ? 1 : -1)
+    assert.deepEqual(exit.episode, { kind: 'move', start: tick(6, 0).at })
+    await book.consume([tick(7, exit.price)])
+    assert.equal((await full(book)).events.filter(e => e.breakout).length, 1)
+  }
+})
+
+test('gaps, rule changes, and a new star do not inherit a muted range', async t => {
+  for (const reset of ['gap', 'session', 'config', 're-star']) {
+    const { book } = await account(t)
+    await book.consume([20, 20.5, 20, 20.5].map((p, i) => tick(i, p)))
+    if (reset === 'config') await book.change({ action: 'settings', key: 'sensitivity', value: 'high' })
+    if (reset === 're-star') {
+      await book.change({ action: 'star', code, value: false })
+      await book.change({ action: 'star', code, value: true }, tick(4, 0).at)
+      await book.consume([tick(4, 20.5)])
+    }
+    const index = reset === 'gap' ? 14 : reset === 'session' ? 1260 : 5
+    await book.consume([tick(index, 20)])
+    const state = await full(book)
+    assert.equal(state.seq, 4)
+    assert.equal(state.signal?.id, 4)
+    assert.deepEqual(state.events[0]?.episode, { kind: 'move', start: tick(index, 0).at })
+  }
+})
 
 test('a price order is removed atomically, including across restart, jitter, simultaneous hits and duplicate ticks', async t => {
   const { book, reopen } = await account(t)

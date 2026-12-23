@@ -82,7 +82,7 @@ node --test test/shared-preview.test.mjs
 
 [部署指南](docs/SERVER_DEPLOYMENT.md)提供 Ubuntu、systemd、Nginx、HTTPS、数据备份和凭据轮换步骤。主进程默认监听回环地址 `127.0.0.1:8787`，通过反向代理对外提供 HTTPS。
 
-可选的[共享账号预览](docs/SERVER_DEPLOYMENT.md#共享账号预览)只供主用户使用。它有独立的预览 token 和盯盘状态，但直接读写正式主账号的自选与 B 站数据。需要隔离测试数据时，使用独立账号或独立网关。
+可选的[共享账号预览](docs/SERVER_DEPLOYMENT.md#共享账号预览)只供主用户使用。预览版使用独立的 token，与正式主账号共用自选分组、星标名单和 B 站数据。到价提醒、盯盘设置、异动记录和已读位置各自保存。需要完全隔离测试数据时，使用独立账号或独立网关。
 
 ## 请求限制与隐私
 

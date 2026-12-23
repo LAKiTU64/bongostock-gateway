@@ -22,10 +22,41 @@ function sharedList(port, authorization) {
     })
     const result = await response.json()
     if (!response.ok) throw new WatchlistError(result.error || '自选同步失败', response.status, result.code)
-    if (path !== '/backups' && !Array.isArray(result.groups)) throw new Error('Invalid shared watchlist response')
+    if (path !== '/backups' && !path.startsWith('/monitor?') && !Array.isArray(result.groups)) {
+      throw new Error('Invalid shared watchlist response')
+    }
     return result
   }
+  const sharedStars = {
+    async codes(hadStars) {
+      // Group revisions do not change when a star is toggled. Always request the full list.
+      const { groups, stars = [] } = await send()
+      const listed = new Set(groups.flatMap(group => group.codes))
+      if (!Array.isArray(stars) || new Set(stars).size !== stars.length ||
+          stars.some(code => typeof code !== 'string' || !/^(SH|SZ)\d{6}$/.test(code) || !listed.has(code))) {
+        throw new WatchlistError('正式版星标列表无效', 502)
+      }
+      // A failed owner reconciliation can also omit "stars". Don't discard live
+      // preview tracks on an ambiguous response.
+      if (hadStars && stars.length === 0 && (await send('/monitor?brief=1')).count !== 0) {
+        throw new WatchlistError('正式版星标暂时不可用', 502)
+      }
+      return stars
+    },
+    async set(code, value) {
+      if (!value) {
+        // Older owners ignore protectTargets. Check before asking them to unstar.
+        const head = await send('/monitor?brief=1')
+        if (!Number.isSafeInteger(head.seq)) throw new WatchlistError('正式版盯盘暂时不可用', 502)
+        const state = await send('/monitor?since=' + head.seq)
+        const star = state.stars.find(item => item.code === code)
+        if (star?.targets.length) throw new WatchlistError('请先在正式版取消该证券的到价提醒', 409)
+      }
+      await send('/monitor?brief=1', 'POST', { action: 'star', code, value, protectTargets: !value })
+    },
+  }
   return {
+    sharedStars,
     getState: () => send(),
     listBackups: async () => (await send('/backups')).snapshots,
     restore: updatedAt => send('/restore', 'POST', { updatedAt }),
@@ -86,7 +117,7 @@ export function createSharedPreview(env) {
   const config = { ...owner, token, userTokens: {} }
   const provider = createProvider(config)
   const watchlist = sharedList(owner.port, authorization)
-  const monitor = new Monitor(env.STATE_DIRECTORY + '/monitor.json', watchlist)
+  const monitor = new Monitor(env.STATE_DIRECTORY + '/monitor.json', watchlist, watchlist.sharedStars)
   const server = createGatewayServer(config, provider, createNewsProvider(config), () => ({
     monitor, watchlist, relayVideo: relayVideo(owner.port, authorization),
   }))

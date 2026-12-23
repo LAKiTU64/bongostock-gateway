@@ -556,6 +556,9 @@ export function createGatewayServer(
         }
         if (method === 'POST') {
           await monitor.change(parseObject(await readJson(request, config.maxBodyBytes)))
+        } else if (monitor.sharesStars) {
+          // Membership changes don't advance the local event sequence.
+          await monitor.reconcile()
         }
         const since = Number(url.searchParams.get('since') ?? -1)
         json(response, 200, await monitor.snapshot(url.searchParams.get('brief') === '1', since))
@@ -573,7 +576,8 @@ export function createGatewayServer(
           json(response, 200, { unchanged: true, updatedAt: state.updatedAt })
           return
         }
-        const tracked = await monitor?.reconcile().catch(() => [])
+        // Shared lists already include the owner's stars from this same read.
+        const tracked = monitor && !monitor.sharesStars ? await monitor.reconcile().catch(() => []) : []
         json(response, 200, tracked?.length ? { ...state, stars: tracked.map(t => t.code) } : state)
         return
       }

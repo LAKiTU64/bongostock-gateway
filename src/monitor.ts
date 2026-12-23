@@ -20,12 +20,20 @@ function empty(): State {
   return { settings: { ...defaults }, tracks: {}, seq: 0, read: 0, events: [], days: [] }
 }
 
+// Shared-account preview mirrors membership, never the owner's Track objects.
+interface SharedStars {
+  codes(hadStars: boolean): Promise<string[]>
+  set(code: string, value: boolean): Promise<void>
+}
+
 export class Monitor {
   private state = empty()
   private loaded = false
   private checkpoint = 0
   private queue = Promise.resolve()
-  constructor(private file: string, private list: WatchlistStore) {}
+  constructor(private file: string, private list: WatchlistStore, private sharedStars?: SharedStars) {}
+
+  get sharesStars() { return !!this.sharedStars }
 
   private serialize<T>(fn: () => Promise<T>) {
     const result = this.queue.then(async () => {
@@ -53,18 +61,28 @@ export class Monitor {
     this.checkpoint = Date.now()
   }
 
-  // A security may occur in several groups. Only its final removal stops tracking.
+  // Called inside serialize: a slow read cannot undo a later local star change.
+  private async refreshStars() {
+    const current = Object.keys(this.state.tracks)
+    let codes: string[]
+    if (this.sharedStars) {
+      codes = await this.sharedStars.codes(current.length > 0)
+    } else {
+      if (!current.length) return
+      // A security may occur in several groups. Only its final removal stops tracking.
+      const list = await this.list.getState()
+      const listed = new Set(list.groups.flatMap(group => group.codes))
+      codes = current.filter(code => listed.has(code))
+    }
+    if (codes.length === current.length && codes.every((code, i) => code === current[i])) return
+    const now = Date.now()
+    const tracks = Object.fromEntries(codes.map(code => [code, this.state.tracks[code] ?? newTrack(now)]))
+    await this.commit({ ...this.state, tracks })
+  }
+
   async reconcile() {
     return this.serialize(async () => {
-      if (!Object.keys(this.state.tracks).length) return []
-      const list = await this.list.getState()
-      const codes = new Set(list.groups.flatMap(group => group.codes))
-      const removed = Object.keys(this.state.tracks).filter(code => !codes.has(code))
-      if (removed.length) {
-        const next = { ...this.state, tracks: { ...this.state.tracks } }
-        for (const code of removed) delete next.tracks[code]
-        await this.commit(next)
-      }
+      await this.refreshStars()
       return Object.entries(this.state.tracks).map(([code, t]) => ({ code, at: t.last?.at ?? 0 }))
     })
   }
@@ -90,8 +108,9 @@ export class Monitor {
 
   async change(body: Record<string, unknown>, now = Date.now()) {
     return this.serialize(async () => {
-      const next = structuredClone(this.state)
       const { action, code, direction, price, id, through } = body
+      if (this.sharedStars && (action === 'target' || action === 'cancel')) await this.refreshStars()
+      const next = structuredClone(this.state)
       if (action === 'read') {
         if (typeof through !== 'number' || !Number.isSafeInteger(through) || through > next.seq || through < 0) {
           throw new WatchlistError('无效的已读位置')
@@ -112,12 +131,21 @@ export class Monitor {
         if (typeof code !== 'string' || !/^(SH|SZ)\d{6}$/.test(code)) throw new WatchlistError('证券代码无效')
         const track = next.tracks[code]
         if (action === 'star' && typeof body.value === 'boolean') {
+          if (this.sharedStars) {
+            await this.sharedStars.set(code, body.value)
+            return this.refreshStars()
+          }
           if (body.value) {
             if (!(await this.list.getState()).groups.some(g => g.codes.includes(code))) {
               throw new WatchlistError('请先同步自选股', 409)
             }
             next.tracks[code] ??= newTrack(now)
-          } else delete next.tracks[code]
+          } else {
+            if (body.protectTargets === true && track?.targets.length) {
+              throw new WatchlistError('请先在正式版取消该证券的到价提醒', 409)
+            }
+            delete next.tracks[code]
+          }
         } else if (!track) throw new WatchlistError('请先添加星标', 409)
         else if (action === 'target') {
           if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0 || price > 1e8

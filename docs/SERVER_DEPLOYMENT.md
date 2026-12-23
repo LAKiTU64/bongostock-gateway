@@ -347,10 +347,13 @@ unset NEW_TOKEN
 | --- | --- |
 | 自选表、分组增删、自选快照与恢复 | 预览进程用主账号身份请求本机正式网关，由正式进程写入。 |
 | `/v1/bili/*`、`/v1/feeds` 及其子路由、`/v1/media/*` | 转交正式网关，复用实时登录状态及会话版本。视频详情和稍后再看要求正式网关也具备对应路由。 |
-| 星标、盯盘规则、记录和已读位置 | 预览进程独立保存到 `/var/lib/bongostock-preview/monitor.json`。移除共享自选中的最后一份证券仍会影响两端跟踪。 |
+| 星标证券及顺序 | 以正式主账号为准。预览端加星、取消星标直接修改正式名单，正式端的修改在预览端下次查询或采样时生效。 |
+| 到价提醒、盯盘设置、异动记录和已读位置 | 预览进程独立保存到 `/var/lib/bongostock-preview/monitor.json`，不复制正式版的规则或记录。 |
 | 行情、资讯、个股分析 | 预览进程按自己的代码和加载的环境配置请求上游。 |
 
-1. 正式网关正常运行后，在 `/opt/bongostock-preview` 单独安装依赖并构建预览代码。运行 `node --test test/shared-preview.test.mjs` 核对共享行为，该测试使用模拟主网关。
+首次启用共享星标前，核对两端名单，将需要保留的预览星标加到正式版。预览端不会把旧名单写回正式版。已设正式到价提醒的证券，请在正式版取消星标。取消星标或从最后一个普通分组移除证券后，两端都停止跟踪该证券，按原有规则移除对应的到价提醒，历史记录保留。
+
+1. 正式网关正常运行后，在 `/opt/bongostock-preview` 单独安装依赖并构建预览代码。运行 `node --test test/shared-preview.test.mjs` 核对自选、星标和盯盘隔离行为，测试使用本地临时账号。
 2. [预览服务模板](../deploy/bongostock-preview.service)先读取正式环境文件，再读取仅 root 可读的 `/etc/bongostock-preview.env`。后者只需设置 `BONGOSTOCK_PREVIEW_TOKEN`，至少 32 个字符且不得与任一正式 token 相同。不要在该文件中改写主用户 token 或主进程端口。
 3. 将服务模板安装到 `/etc/systemd/system/` 后重新加载 systemd 并启动 `bongostock-preview`。进程使用独立状态目录，监听 `127.0.0.1:8788`，不直接读取正式网关的数据文件。
 4. 在 HTTPS 的 `server` 块内引入[预览反向代理配置](../deploy/bongostock-preview.conf)，检查 Nginx 配置后重载。以 `/preview/healthz` 和带预览 token 的 `/preview/v1/capabilities` 验证路由，再对照两端的自选与登录状态。客户端服务地址在正式根地址后添加 `/preview`。

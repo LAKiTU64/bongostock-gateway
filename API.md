@@ -48,7 +48,7 @@ Content-Type: application/json
 }
 ```
 
-`watchlist` 是布尔值，`monitor` 仅在盯盘可用时返回 `true`。`newsFeed` 为新版资讯，独立于旧版检索能力 `news`。未配置 `MX_APIKEY` 时 `news` 只返回 `{"enabled":false}`，不影响 `newsFeed`。该接口不检查上游连通性，也不表示 B 站已登录或支持稍后再看。
+`watchlist` 是布尔值，`monitor` 仅在盯盘可用时返回 `true`。判断是否支持分段提醒，请检查[盯盘摘要](#星标盯盘)中是否有 `signal` 字段。`newsFeed` 为新版资讯，独立于旧版检索能力 `news`。未配置 `MX_APIKEY` 时 `news` 只返回 `{"enabled":false}`，不影响 `newsFeed`。该接口不检查上游连通性，也不表示 B 站已登录或支持视频详情、稍后再看。
 
 ### `POST /v1/analysis`
 
@@ -456,6 +456,22 @@ GET /v1/feeds?source=bili&page=1&size=20
 错误体为 `{ "error": "..." }`：`400` 参数无效；`401` 网关 Bearer 缺失/错误；`403` B 站未登录、登录失效，或指定收藏夹不属于当前账号/已不可用；`409` 身份或代际不匹配、请求期间会话变化；`501` 收藏服务未注入；`502` 上游网络、超时、HTTP、JSON、畸形数据或其他业务错误。上游 HTTP 401 仍视为 `502`，不与网关鉴权混淆。响应不回传 Cookie 或上游原始错误消息。
 
 此功能不创建、删除收藏夹，也不添加、取消收藏。接口依据社区记录的网页 API（[收藏夹信息](https://github.com/bilibili-plugins/bilibili-api-collect/blob/master/docs/fav/info.md)、[收藏内容列表](https://github.com/bilibili-plugins/bilibili-api-collect/blob/master/docs/fav/list.md)），不是官方稳定开放接口；本地 mock 测试不代表真实账号收藏、私密夹或播放已验收。
+
+### `GET /v1/bili/info?bvid=BV1rg1FzvEiP`
+
+播放器打开「视频信息」时按需查询。使用网关 Bearer 鉴权，不接受查询参数中的 token。只需传入 `bvid`（`BV` 后接 10 位英文字母或数字），无需提供 B 站账号 ID 或会话版本。响应示例：
+
+```json
+{
+  "bvid": "BV1rg1FzvEiP",
+  "title": "视频完整标题",
+  "author": "示例作者",
+  "publishedAt": "2023-11-14T22:13:20.000Z",
+  "description": "第一行\n第二行"
+}
+```
+
+`author` 和 `publishedAt` 在上游未提供有效值时省略。发布时间以 UTC 表示。简介保留内部换行；缺失或只有 `-` 时返回空字符串。视频编号无效返回 400，未配置详情服务返回 501，上游返回的编号不符或标题为空时返回 502。详情与播放流独立请求，读取失败不要求重启播放。
 
 ### `GET /v1/bili/parts?bvid=BV1rg1FzvEiP`
 
